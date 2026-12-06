@@ -181,6 +181,7 @@ class NewsletterEngine:
                     bullet_1=digest.bullet_1,
                     bullet_2=digest.bullet_2,
                     bullet_3=digest.bullet_3,
+                    language=target_lang,
                 )
 
                 try:

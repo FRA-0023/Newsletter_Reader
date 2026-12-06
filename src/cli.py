@@ -153,6 +153,35 @@ def cmd_daily_briefing(args) -> int:
         store.close()
 
 
+def cmd_reprocess_past(args) -> int:
+    from src.core.reprocessor import NewsletterReprocessor
+
+    env = EnvSettings()
+    setup_logger(env.LOG_LEVEL)
+    logger = logging.getLogger("cli.reprocess")
+
+    config = load_yaml_config()
+    store = SQLiteStore(config.global_.db_path)
+    try:
+        reprocessor = NewsletterReprocessor(config, env, store)
+        count = reprocessor.reprocess_records(
+            domain_id=args.domain,
+            limit=args.limit,
+            dry_run=args.dry_run,
+            delay_seconds=args.delay,
+        )
+        logger.info(f"Reprocess run finished. Processed {count} records.")
+        return 0
+    except QuotaExhaustedError as e:
+        logger.critical(f"\n[FATAL] {e}\nEsecuzione terminata per esaurimento quota.")
+        return 2
+    except Exception as e:
+        logger.error(f"Reprocess run failed: {e}", exc_info=True)
+        return 1
+    finally:
+        store.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Newsletter_Reader: Unified Headless Newsletter Processing Engine"
@@ -181,6 +210,37 @@ def main() -> None:
     # daemon
     sub_daemon = subparsers.add_parser("daemon", help="Run persistent APScheduler daemon")
     sub_daemon.set_defaults(func=cmd_daemon)
+
+    # reprocess-past
+    sub_reprocess = subparsers.add_parser(
+        "reprocess-past",
+        help="Reprocess historical emails to original language (English/Italian) and update Notion & SQLite",
+    )
+    sub_reprocess.add_argument(
+        "--domain",
+        "-d",
+        default="all",
+        help="Domain to reprocess (world_population, david_cohen, tristan_burns, or all)",
+    )
+    sub_reprocess.add_argument(
+        "--limit",
+        "-n",
+        type=int,
+        default=None,
+        help="Limit number of emails to reprocess",
+    )
+    sub_reprocess.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Simulate extraction without writing to Notion or SQLite",
+    )
+    sub_reprocess.add_argument(
+        "--delay",
+        type=float,
+        default=4.0,
+        help="Delay in seconds between API calls to respect Gemini RPM rate limit",
+    )
+    sub_reprocess.set_defaults(func=cmd_reprocess_past)
 
     args = parser.parse_args()
     exit_code = args.func(args)

@@ -11,17 +11,14 @@
 
 ---
 
-## 1. Executive Summary & Core Value
+## 1. Problem Scope & Design
 
-High-value newsletters contain critical industry signals, but traditional handling workflows inevitably suffer from two failure modes:
+Ingesting newsletters directly into Notion creates a read-only archive disconnected from daily decisions. Running a heavy 24/7 container on a local workstation adds unnecessary idle memory overhead.
 
-1. **The Passive Archive Trap:** Ingesting newsletters directly into Notion databases creates an unread knowledge repository. The information is cataloged but disconnected from active daily decision-making.
-2. **Workstation Overhead & Focus Disruption:** Running separate automation scripts or heavy 24/7 background containers on developer laptops consumes 1.5–3 GB of RAM (e.g. WSL2 VM idle footprint) and frequently interrupts focus with background terminal prompts or GUI windows.
-
-**Newsletter_Reader** resolves both constraints through an industrial, decoupled architecture:
-* **Dual-Channel Single-Pass Inference:** A single Google Gemini 2.5 Flash call generates structured Pydantic payloads for both deep hierarchical Notion blocks and an immediate **3-bullet executive memo** (Key Fact, Underlying Dynamics, Strategic Action) delivered straight to the operator's primary inbox.
-* **Cumulative Evening Intelligence Briefing:** At 20:00, the system scans all newsletters processed throughout the day and generates a cross-domain executive briefing email linking directly to the created Notion pages.
-* **Dual-Mode Zero-Footprint Runtime:** Operates natively on Windows workstations as an invisible background daemon (`pythonw.exe`) with **0 MB idle RAM footprint**, while maintaining a full production-ready Docker container for VPS, Linux, or Cloud Run deployments.
+**Newsletter_Reader** addresses both constraints with a single-pass, dual-channel pipeline:
+* **Single-Pass Dual Output:** One Google Gemini 2.5 Flash call produces validated Pydantic payloads for both structured Notion blocks and a **3-bullet executive memo** (Key Fact, Underlying Dynamics, Strategic Action) sent directly via email.
+* **Daily Synthesis Briefing:** At 20:00, the engine queries all newsletters processed during the day and dispatches a cross-domain summary linking directly to the generated Notion pages.
+* **Flexible Runtime:** Runs natively on Windows via `pythonw.exe` (0 MB idle footprint) or as a Docker container for Linux servers and VPS deployments.
 
 ---
 
@@ -210,7 +207,7 @@ Recommended for personal developer workstations. Consumes **0 MB RAM in idle sta
 .\.venv\Scripts\python.exe -m src.cli daily-briefing --dry-run  # Console preview
 .\.venv\Scripts\python.exe -m src.cli daily-briefing            # Send email briefing
 
-# 6. Register silent background Task Scheduler daemon (runs invisibly at system boot)
+# 6. Register silent background Task Scheduler daemon (runs at system login)
 powershell -ExecutionPolicy Bypass -File .\scripts\register_startup_task.ps1
 ```
 

@@ -8,7 +8,7 @@ global:
   max_retries: 3
   inter_email_delay_seconds: 5.0
   db_path: "data/state.db"
-  language: "en"
+  language: "original"
 
 daily_briefing:
   enabled: true
@@ -81,3 +81,24 @@ domains:
     digest:
       enabled: false
       subject_prefix: "[STRATEGY DIGEST]"
+
+  - id: "marketing_experimentation"
+    display_name: "Marketing Science & Experimentation"
+    enabled: true
+    schedule:
+      cron: "30 17 * * *"             # Daily at 17:30
+      timezone: "Europe/Rome"
+    filter:
+      sender: "experimental@example.com"
+      subject_contains: ""
+      stop_string: "Unsubscribe"
+    ai:
+      model: "gemini-2.5-flash"
+      prompt_template: "templates/marketing_experimentation.md"
+      schema_type: "business_framework"
+    notion:
+      database_env_key: "NOTION_DB_EXPERIMENTAL"
+      layout_type: "framework_table"
+    digest:
+      enabled: false
+      subject_prefix: "[MARKETING DIGEST]"

@@ -226,7 +226,8 @@ def run_startup_catchup(
 
     current_date = now.date() if now else date.today()
 
-    # 1. Catch up newsletter domains
+    # 1. Process all enabled newsletter domains on startup to catch missed schedules
+    # and sync any pending unread emails immediately when the program launches
     for domain in config.domains:
         if not domain.enabled:
             continue
@@ -240,23 +241,26 @@ def run_startup_catchup(
         missed = is_schedule_missed(cron_str, tz_str, last_run_at, now=now)
         failed_previously = last_status == "failed"
 
-        if missed or failed_previously:
-            reason = "failed previously" if failed_previously else "missed scheduled time while PC was off"
-            logger.info(f"[CATCH-UP TRIGGERED] Domain [{domain.id}] '{domain.display_name}' ({reason}). Running now...")
-            try:
-                execute_job_with_retry(
-                    job_id=f"domain_{domain.id}",
-                    job_name=f"Catch-up {domain.display_name}",
-                    job_func=lambda d=domain: engine.process_domain(d),
-                    store=store,
-                    scheduler=scheduler,
-                )
-            except QuotaExhaustedError:
-                raise
-            except Exception as e:
-                logger.error(f"Catch-up execution failed for domain '{domain.id}': {e}", exc_info=True)
+        if failed_previously:
+            reason = "failed previously"
+        elif missed:
+            reason = "missed scheduled time while PC was off"
         else:
-            logger.debug(f"[CATCH-UP OK] Domain [{domain.id}] is up to date (last run: {last_run_at}).")
+            reason = "startup inbox sync"
+
+        logger.info(f"[CATCH-UP TRIGGERED] Domain [{domain.id}] '{domain.display_name}' ({reason}). Running now...")
+        try:
+            execute_job_with_retry(
+                job_id=f"domain_{domain.id}",
+                job_name=f"Catch-up {domain.display_name}",
+                job_func=lambda d=domain: engine.process_domain(d),
+                store=store,
+                scheduler=scheduler,
+            )
+        except QuotaExhaustedError:
+            raise
+        except Exception as e:
+            logger.error(f"Catch-up execution failed for domain '{domain.id}': {e}", exc_info=True)
 
     # 2. Catch up Daily Briefing
     if config.daily_briefing and config.daily_briefing.enabled:

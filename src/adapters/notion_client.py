@@ -1,6 +1,7 @@
 import email.utils
 from datetime import datetime
 import logging
+import concurrent.futures
 from typing import List, Dict, Any, Optional
 from notion_client import Client
 
@@ -140,6 +141,99 @@ class NotionClientAdapter:
         page_id = response.get("id", "")
         logger.info(f"Notion page created successfully. ID: {page_id}")
         return page_id
+
+    def update_page(
+        self,
+        page_id: str,
+        subject: str,
+        layout_type: str,
+        notion_data: Any,
+        domain_id: Optional[str] = None,
+    ) -> bool:
+        """
+        Updates the content and title of an existing Notion page in-place.
+        Deletes existing child blocks and appends new blocks to ensure clean layout
+        without duplicating content or altering original page creation date/URL.
+        """
+        if not page_id:
+            raise ValueError("Page ID must not be empty.")
+
+        blocks: List[Dict[str, Any]] = []
+        page_title = subject.strip()
+
+        is_mozi = (domain_id == "mozi_minute") or ("Mozi Minute:" in subject)
+
+        if layout_type == "bullet_metrics":
+            page_title, blocks = self._build_bullet_metrics(subject, notion_data)
+        elif layout_type == "editorial_sections":
+            page_title, blocks = self._build_editorial_sections(subject, notion_data)
+        elif layout_type == "framework_table":
+            built_title, blocks = self._build_framework_table(subject, notion_data)
+            if is_mozi:
+                clean_name = (getattr(notion_data, "punchy_title", None) or subject).replace("Mozi Minute: ", "").strip()
+                page_title = f"👃🏻 {clean_name}"
+            else:
+                page_title = built_title
+        else:
+            raise ValueError(f"Unknown Notion layout_type: {layout_type}")
+
+        try:
+            page = self.client.pages.retrieve(page_id=page_id)
+        except Exception as e:
+            logger.error(f"Failed to retrieve Notion page {page_id}: {e}")
+            return False
+
+        props = page.get("properties", {})
+        title_prop = next(
+            (k for k, v in props.items() if isinstance(v, dict) and v.get("type") == "title"),
+            "Name",
+        )
+
+        update_props: Dict[str, Any] = {
+            title_prop: {
+                "title": [{"text": {"content": page_title[:100]}}]
+            }
+        }
+
+        if "Content" in props and props["Content"].get("type") == "select":
+            category = getattr(notion_data, "category", None)
+            if category:
+                valid_opts = [o.get("name") for o in props["Content"].get("select", {}).get("options", [])]
+                matched_opt = next((opt for opt in valid_opts if opt.lower() == category.lower()), None)
+                if matched_opt:
+                    update_props["Content"] = {"select": {"name": matched_opt}}
+
+        try:
+            self.client.pages.update(page_id=page_id, properties=update_props)
+        except Exception as e:
+            logger.error(f"Failed to update title for Notion page {page_id}: {e}")
+            return False
+
+        existing_children: List[Dict[str, Any]] = []
+        cursor = None
+        while True:
+            res = self.client.blocks.children.list(block_id=page_id, start_cursor=cursor)
+            existing_children.extend(res.get("results", []))
+            if not res.get("has_more"):
+                break
+            cursor = res.get("next_cursor")
+
+        def _delete_single_block(child_id: str) -> None:
+            try:
+                self.client.blocks.delete(block_id=child_id)
+            except Exception as exc:
+                logger.warning(f"Could not delete block {child_id} in page {page_id}: {exc}")
+
+        if existing_children:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+                list(executor.map(_delete_single_block, [c["id"] for c in existing_children]))
+
+        for chunk_idx in range(0, len(blocks), 100):
+            chunk = blocks[chunk_idx : chunk_idx + 100]
+            self.client.blocks.children.append(block_id=page_id, children=chunk)
+
+        logger.info(f"Notion page {page_id} updated successfully ({len(blocks)} blocks replaced).")
+        return True
 
     def _parse_date_to_iso(self, date_str: str) -> str:
         try:

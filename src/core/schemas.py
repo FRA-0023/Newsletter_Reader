@@ -134,3 +134,43 @@ def get_schema_for_type(schema_type: str) -> Type[BaseModel]:
     if not schema:
         raise ValueError(f"Schema type '{schema_type}' not found in SCHEMA_REGISTRY.")
     return schema
+
+
+def clean_genai_schema(raw_schema: dict) -> dict:
+    """
+    Recursively inlines $defs and normalizes Pydantic v2 JSON schemas into
+    Google GenAI compatible schemas (dereferencing $ref and converting anyOf null to nullable).
+    """
+    import copy
+
+    schema = copy.deepcopy(raw_schema)
+    defs = schema.pop("$defs", {})
+
+    def resolve(node):
+        if isinstance(node, dict):
+            if "$ref" in node:
+                ref_key = node["$ref"].split("/")[-1]
+                if ref_key in defs:
+                    resolved = resolve(copy.deepcopy(defs[ref_key]))
+                    for k, v in node.items():
+                        if k != "$ref":
+                            resolved[k] = resolve(v)
+                    return resolved
+
+            if "anyOf" in node and len(node["anyOf"]) == 2:
+                types_list = [sub.get("type") for sub in node["anyOf"] if isinstance(sub, dict)]
+                if "null" in types_list:
+                    non_null_sub = next(sub for sub in node["anyOf"] if isinstance(sub, dict) and sub.get("type") != "null")
+                    cleaned = resolve(copy.deepcopy(non_null_sub))
+                    cleaned["nullable"] = True
+                    for k, v in node.items():
+                        if k != "anyOf":
+                            cleaned[k] = resolve(v)
+                    return cleaned
+
+            return {k: resolve(v) for k, v in node.items()}
+        elif isinstance(node, list):
+            return [resolve(x) for x in node]
+        return node
+
+    return resolve(schema)

@@ -163,6 +163,39 @@ def test_run_startup_catchup_triggers_missed_domain(temp_store):
     assert mock_engine.process_domain.call_args[0][0].id == "crypto_daily"
 
 
+def test_run_startup_catchup_syncs_enabled_domain_even_when_not_missed(temp_store):
+    mock_domain = MagicMock()
+    mock_domain.id = "crypto_daily"
+    mock_domain.display_name = "Crypto Daily"
+    mock_domain.enabled = True
+    mock_domain.schedule.cron = "0 10 * * *"
+    mock_domain.schedule.timezone = "Europe/Rome"
+
+    mock_config = MagicMock()
+    mock_config.domains = [mock_domain]
+    mock_config.daily_briefing = None
+
+    mock_engine = MagicMock()
+    mock_briefing_svc = MagicMock()
+    mock_scheduler = MagicMock()
+
+    # Ran today at 10:05, so schedule is not missed at 11:00
+    fixed_now = datetime(2026, 10, 4, 11, 0, tzinfo=ZoneInfo("Europe/Rome"))
+    temp_store.record_job_execution("domain_crypto_daily", status="success", run_at=datetime(2026, 10, 4, 10, 5))
+
+    run_startup_catchup(
+        config=mock_config,
+        store=temp_store,
+        engine=mock_engine,
+        daily_briefing_svc=mock_briefing_svc,
+        scheduler=mock_scheduler,
+        now=fixed_now,
+    )
+
+    assert mock_engine.process_domain.called
+    assert mock_engine.process_domain.call_args[0][0].id == "crypto_daily"
+
+
 def test_run_startup_catchup_skips_daily_briefing_if_time_not_yet_passed(temp_store):
     mock_config = MagicMock()
     mock_config.domains = []

@@ -40,7 +40,7 @@ class SQLiteStore:
         )
         # Migration: ensure newly added columns exist if table was already created
         columns = [row[1] for row in conn.execute("PRAGMA table_info(processed_emails)").fetchall()]
-        for col in ["headline", "bullet_1", "bullet_2", "bullet_3"]:
+        for col in ["headline", "bullet_1", "bullet_2", "bullet_3", "language"]:
             if col not in columns:
                 try:
                     conn.execute(f"ALTER TABLE processed_emails ADD COLUMN {col} TEXT")
@@ -100,13 +100,14 @@ class SQLiteStore:
         bullet_1: Optional[str] = None,
         bullet_2: Optional[str] = None,
         bullet_3: Optional[str] = None,
+        language: Optional[str] = None,
     ) -> None:
         conn = self._get_connection()
         conn.execute(
             """
             INSERT OR REPLACE INTO processed_emails
-            (message_id, domain_id, subject, headline, bullet_1, bullet_2, bullet_3, notion_page_id, digest_sent, processed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (message_id, domain_id, subject, headline, bullet_1, bullet_2, bullet_3, notion_page_id, digest_sent, processed_at, language)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 message_id.strip(),
@@ -119,6 +120,7 @@ class SQLiteStore:
                 notion_page_id,
                 1 if digest_sent else 0,
                 datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                language,
             ),
         )
         conn.commit()

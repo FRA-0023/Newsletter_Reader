@@ -43,7 +43,7 @@ def test_language_resolution_cascade():
     assert resolve_language("it", "en") == "it"
     assert resolve_language(None, "it") == "it"
     assert resolve_language("", "it") == "it"
-    assert resolve_language(None, None) == "en"
-    assert resolve_language("", "") == "en"
+    assert resolve_language(None, None) == "original"
+    assert resolve_language("", "") == "original"
     assert resolve_language("ES", "it") == "es"
 

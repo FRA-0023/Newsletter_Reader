@@ -60,6 +60,30 @@ def _clean_html_markdown(text: str) -> str:
     return cleaned
 
 
+def _clean_executive_title(title: str) -> str:
+    """
+    Strips redundant meta-prefixes like 'Radar Odierno:', 'Radar:', 'Focus:', etc.,
+    ensuring the subject line and email headers immediately convey the substantive topic.
+    """
+    if not title:
+        return ""
+    cleaned = title.strip()
+    prefixes = [
+        r"^radar\s+odierno\s*[:—–-]\s*",
+        r"^radar\s*[:—–-]\s*",
+        r"^daily\s+radar\s*[:—–-]\s*",
+        r"^focus\s+odierno\s*[:—–-]\s*",
+        r"^focus\s*[:—–-]\s*",
+        r"^sintesi\s+odierna\s*[:—–-]\s*",
+        r"^sintesi\s*[:—–-]\s*",
+        r"^briefing\s+odierno\s*[:—–-]\s*",
+        r"^briefing\s*[:—–-]\s*",
+    ]
+    for p in prefixes:
+        cleaned = re.sub(p, "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip()
+
+
 class DailyBriefingService:
     def __init__(
         self,
@@ -137,7 +161,9 @@ Notion Page: {notion_url}
             logger.error("GEMINI_API_KEY is missing. Cannot synthesize daily briefing.")
             return False
 
-        target_lang = resolve_language(self.env.LANGUAGE, getattr(self.global_config, "language", "en"))
+        # Il briefing cumulativo serale rimane sempre rigorosamente in lingua italiana per fruizione esecutiva dell'operatore,
+        # anche quando le singole newsletter nel database e su Notion sono archiviate in inglese.
+        target_lang = getattr(self.yaml_config.daily_briefing, "language", "it") or "it"
 
         try:
             briefing_data: DailyBriefingOutput = self.gemini_client.extract_structured_content(
@@ -169,10 +195,12 @@ Notion Page: {notion_url}
 
         # Local SQLite state persistence guarantees offline auditability and idempotency.
         # This prevents total data loss if network partitions disrupt Notion or SMTP delivery.
+        clean_title = _clean_executive_title(briefing_data.executive_title)
+
         if not dry_run:
             self.store.record_daily_briefing(
                 date_str=target_date,
-                executive_title=briefing_data.executive_title,
+                executive_title=clean_title,
                 macro_narrative=briefing_data.macro_narrative,
                 actionable_priority=briefing_data.actionable_priority,
                 domain_count=len(briefing_data.domain_breakdowns),
@@ -181,7 +209,7 @@ Notion Page: {notion_url}
             )
 
         # Format Text and HTML email
-        subject_line = f"[DAILY INTEL BRIEFING] {target_date} — {briefing_data.executive_title}"
+        subject_line = f"[DAILY INTEL BRIEFING] {target_date} — {clean_title}"
         body_text, body_html = self._render_email(
             target_date, briefing_data, notion_page_id=notion_page_id, language=target_lang
         )
@@ -214,11 +242,13 @@ Notion Page: {notion_url}
     ) -> tuple[str, str]:
         # Internationalized string catalog: renders email UI chrome in the operator's configured language.
         is_it = language.lower() == "it"
+        clean_title = _clean_executive_title(data.executive_title)
+        clean_narrative = _clean_plain_text(data.macro_narrative)
 
         lbl_header = "☕ Daily Intelligence Briefing"
         lbl_read_time = "Lettura rapida: 60 sec" if is_it else "Quick read: 60 sec"
         lbl_date = "Data:" if is_it else "Date:"
-        lbl_overview = "Radar Esecutivo" if is_it else "Executive Radar"
+        lbl_overview = "Quadro di Sintesi" if is_it else "Executive Overview"
         lbl_highlights = "I Punti Salienti di Oggi" if is_it else "Today's Core Highlights"
         lbl_priority = "🎯 Spunto per Domani" if is_it else "🎯 Actionable Priority for Tomorrow"
         lbl_notion_btn = "Approfondisci su Notion &rarr;" if is_it else "Explore on Notion &rarr;"
@@ -238,14 +268,13 @@ Notion Page: {notion_url}
                 f"</div>"
             )
 
-        # Plain text rendering
+        # Plain text rendering with preview-first priority for mobile and terminal clients
         lines: List[str] = [
+            f"{clean_narrative}",
+            "",
             f"DAILY INTELLIGENCE BRIEFING — {date_str}",
             f"{'=' * 50}",
-            f"OVERVIEW: {data.executive_title}",
-            "",
-            "RADAR ESECUTIVO:" if is_it else "EXECUTIVE RADAR:",
-            data.macro_narrative,
+            f"PANORAMICA: {clean_title}",
             "",
             f"{'-' * 50}",
             "DOMAIN BREAKDOWNS:",
@@ -301,14 +330,22 @@ Notion Page: {notion_url}
             </div>
             """)
 
+        # Invisible email preheader hack: provides instant, informative snippet in inbox without displaying in body
+        preheader_spacer = "&#847; &zwnj; &nbsp; &#8199; &shy; " * 20
+        preheader_html = f"""<div style="display: none; max-height: 0px; overflow: hidden; mso-hide: all; font-size: 1px; line-height: 1px; color: #ffffff; opacity: 0;">
+        {clean_narrative[:160]}
+        {preheader_spacer}
+    </div>"""
+
         body_html = f"""<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; color: #0f172a; margin: 0; padding: 24px 12px; line-height: 1.5;">
+    {preheader_html}
     <div style="max-width: 580px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 28px 24px;">
         <div style="border-bottom: 1px solid #f1f5f9; padding-bottom: 14px; margin-bottom: 20px;">
             <span style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">{lbl_header}</span>
-            <h1 style="font-size: 20px; font-weight: 700; color: #0f172a; margin: 6px 0 2px 0; line-height: 1.3;">{_clean_html_markdown(data.executive_title)}</h1>
+            <h1 style="font-size: 20px; font-weight: 700; color: #0f172a; margin: 6px 0 2px 0; line-height: 1.3;">{_clean_html_markdown(clean_title)}</h1>
             <span style="font-size: 12px; color: #94a3b8;">{lbl_date} {date_str} • {lbl_read_time}</span>
         </div>
 

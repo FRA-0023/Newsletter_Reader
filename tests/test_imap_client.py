@@ -1,0 +1,66 @@
+import ssl
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from src.adapters.imap_client import ImapClient
+
+
+def test_mark_as_read_reconnects_on_ssl_eof():
+    client = ImapClient(username="u@example.com", password="secret")
+
+    mock_mail_1 = MagicMock()
+    mock_mail_1.uid.side_effect = ssl.SSLEOFError("EOF occurred in violation of protocol")
+
+    mock_mail_2 = MagicMock()
+    mock_mail_2.uid.return_value = ("OK", [b"1 (UID 3731 FLAGS (\\Seen))"])
+
+    with patch("imaplib.IMAP4_SSL", side_effect=[mock_mail_1, mock_mail_2]) as mock_imap_cls:
+        client.connect()
+        client.mark_as_read("3731")
+
+    assert mock_imap_cls.call_count == 2
+    mock_mail_1.uid.assert_called_once_with("store", "3731", "+FLAGS", "\\Seen")
+    mock_mail_2.uid.assert_called_once_with("store", "3731", "+FLAGS", "\\Seen")
+
+
+def test_mark_as_read_raises_after_second_failure():
+    client = ImapClient(username="u@example.com", password="secret")
+
+    mock_mail_1 = MagicMock()
+    mock_mail_1.uid.side_effect = ssl.SSLEOFError("EOF occurred in violation of protocol")
+
+    mock_mail_2 = MagicMock()
+    mock_mail_2.uid.side_effect = ssl.SSLEOFError("Still broken")
+
+    with patch("imaplib.IMAP4_SSL", side_effect=[mock_mail_1, mock_mail_2]):
+        client.connect()
+        with pytest.raises(ssl.SSLEOFError):
+            client.mark_as_read("3731")
+
+
+def test_fetch_unread_uses_uid_commands():
+    client = ImapClient(username="u@example.com", password="secret")
+    mock_mail = MagicMock()
+    raw_msg = (
+        b"From: sender@example.com\r\n"
+        b"Subject: Test Newsletter\r\n"
+        b"Message-ID: <mid-1@example.com>\r\n"
+        b"Date: Sat, 28 Nov 2026 10:00:00 +0000\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        b"Hello body"
+    )
+    mock_mail.uid.side_effect = [
+        ("OK", [b"101"]),
+        ("OK", [(b"1 (UID 101 BODY[] {100})", raw_msg), b")"]),
+    ]
+
+    with patch("imaplib.IMAP4_SSL", return_value=mock_mail):
+        client.connect()
+        emails = client.fetch_unread(sender_filter="sender@example.com")
+
+    assert len(emails) == 1
+    assert emails[0].eid == "101"
+    assert emails[0].message_id == "<mid-1@example.com>"
+    assert mock_mail.uid.call_args_list[0][0] == ("search", None, '(UNSEEN FROM "sender@example.com")')
+    assert mock_mail.uid.call_args_list[1][0] == ("fetch", "101", "(BODY.PEEK[])")

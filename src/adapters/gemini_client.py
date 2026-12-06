@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from google import genai
 from google.genai import types
 
-from src.core.schemas import get_schema_for_type
+from src.core.schemas import get_schema_for_type, clean_genai_schema
 
 logger = logging.getLogger(__name__)
 
@@ -45,23 +45,31 @@ class GeminiClient:
 
         template_content = p_path.read_text(encoding="utf-8")
         schema_class = get_schema_for_type(schema_type)
+        cleaned_json_schema = clean_genai_schema(schema_class.model_json_schema())
+        genai_schema = types.Schema.model_validate(cleaned_json_schema)
 
-        # Dynamic localization mapping: decoupling prompt templates on disk (kept in canonical English)
-        # from operator language preferences avoids template duplication while guaranteeing target output language.
-        lang_names = {
-            "it": "Italian",
-            "en": "English",
-            "es": "Spanish",
-            "fr": "French",
-            "de": "German",
-        }
-        target_lang = lang_names.get((language or "en").strip().lower(), "English")
+        norm_lang = (language or "original").strip().lower()
 
-        lang_directive = (
-            f"\n\n# MANDATORY OUTPUT LANGUAGE DIRECTIVE\n"
-            f"You MUST generate all output fields (headlines, summaries, takeaways, narratives, table cells) strictly in {target_lang}.\n"
-            f"Preserve standard international technology, finance, and business terms in English (e.g., 'pricing power', 'leverage', 'framework', 'system design', 'trade-off', 'inflows')."
-        )
+        if norm_lang == "original":
+            lang_directive = (
+                "\n\n# MANDATORY OUTPUT LANGUAGE DIRECTIVE\n"
+                "You MUST generate all output fields (headlines, summaries, takeaways, narratives, table cells) strictly in the ORIGINAL language of the source email (e.g. English for English emails, Italian for Italian emails).\n"
+                "Do NOT translate the content into another language. Preserve the source vocabulary, definitions, and exact terminology."
+            )
+        else:
+            lang_names = {
+                "it": "Italian",
+                "en": "English",
+                "es": "Spanish",
+                "fr": "French",
+                "de": "German",
+            }
+            target_lang = lang_names.get(norm_lang, "English")
+            lang_directive = (
+                f"\n\n# MANDATORY OUTPUT LANGUAGE DIRECTIVE\n"
+                f"You MUST generate all output fields (headlines, summaries, takeaways, narratives, table cells) strictly in {target_lang}.\n"
+                f"Preserve standard international technology, finance, and business terms in English (e.g., 'pricing power', 'leverage', 'framework', 'system design', 'trade-off', 'inflows')."
+            )
 
         full_prompt = f"""{template_content}{lang_directive}
 
@@ -86,7 +94,7 @@ Subject: {subject}
                     contents=full_prompt,
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        response_schema=schema_class,
+                        response_schema=genai_schema,
                     ),
                 )
 

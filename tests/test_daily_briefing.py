@@ -112,3 +112,15 @@ def test_markdown_cleaning_and_bullets():
     assert _clean_plain_text("• **Risk:** Delivering data") == "**Risk:** Delivering data"
     assert _clean_plain_text("- **Action:** Test") == "**Action:** Test"
 
+
+def test_clean_executive_title():
+    from src.core.daily_briefing import _clean_executive_title
+
+    assert _clean_executive_title("Radar Odierno: Armonizzazione Marketing e Finanza") == "Armonizzazione Marketing e Finanza"
+    assert _clean_executive_title("Radar: Focus Demografia") == "Focus Demografia"
+    assert _clean_executive_title("Focus Odierno: Macro Economia") == "Macro Economia"
+    assert _clean_executive_title("Sintesi: Strategie di Pricing") == "Strategie di Pricing"
+    assert _clean_executive_title("Briefing: Analisi Dati") == "Analisi Dati"
+    assert _clean_executive_title("Divergenza Macro e Accelerazione") == "Divergenza Macro e Accelerazione"
+
+

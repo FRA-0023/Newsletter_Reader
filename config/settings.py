@@ -60,7 +60,7 @@ class GlobalRuntimeConfig(BaseModel):
     max_retries: int = 3
     inter_email_delay_seconds: float = 5.0
     db_path: str = "data/state.db"
-    language: str = "en"
+    language: str = "original"
 
 
 class DailyBriefingScheduleConfig(BaseModel):
@@ -70,6 +70,7 @@ class DailyBriefingScheduleConfig(BaseModel):
     )
     subject_prefix: str = "[DAILY BRIEFING]"
     prompt_template: str = "templates/daily_briefing.md"
+    language: str = "it"
 
 
 class YamlConfig(BaseModel):
@@ -97,6 +98,7 @@ class EnvSettings(BaseSettings):
     NOTION_DB_MOZI: str = ""
     NOTION_DB_TRISTAN_BURNS: str = ""
     NOTION_DB_DAVID_COHEN: str = ""
+    NOTION_DB_EXPERIMENTAL: str = ""
 
     # Explicit environment localization override (e.g. 'en', 'it', 'es').
     # If omitted from .env, cascades to global.language defined in config/domains.yaml
@@ -137,15 +139,13 @@ def resolve_language(
     1. Per-domain configuration override (domain.ai.language)
     2. Explicit environment variable override (LANGUAGE in .env)
     3. Global configuration in domains.yaml (global.language)
-    4. Canonical fallback: 'en' for open-source distribution consistency.
+    4. Canonical fallback: 'original' to preserve the source email's language.
     """
-    # ARCHITETTURA: Il singolo dominio ha precedenza assoluta (es. Mozi Minute deve rimanere in inglese
-    # per preservare la fedeltà terminologica e la coerenza del database Notion storico 'Mozi Advices').
     if domain_lang and domain_lang.strip():
         return domain_lang.strip().lower()
     if env_lang and env_lang.strip():
         return env_lang.strip().lower()
     if yaml_lang and yaml_lang.strip():
         return yaml_lang.strip().lower()
-    return "en"
+    return "original"
 
