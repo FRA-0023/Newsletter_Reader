@@ -27,6 +27,15 @@ class ImapClient:
         self.port = port
         self.timeout = timeout
         self.mail: Optional[imaplib.IMAP4_SSL] = None
+        self._h2t = html2text.HTML2Text()
+        self._h2t.ignore_links = True
+        self._h2t.ignore_images = True
+        self._h2t.body_width = 0
+
+    @staticmethod
+    def _sanitize_search_term(value: str) -> str:
+        """Strips quotes and line breaks so untrusted values cannot break IMAP SEARCH syntax."""
+        return value.replace('"', "").replace("\r", "").replace("\n", "").strip()
 
     def __enter__(self) -> "ImapClient":
         self.connect()
@@ -66,7 +75,8 @@ class ImapClient:
         if not self.mail:
             raise RuntimeError("IMAP client is not connected.")
 
-        search_criteria = f'(FROM "{sender_filter}")' if include_seen else f'(UNSEEN FROM "{sender_filter}")'
+        safe_sender = self._sanitize_search_term(sender_filter)
+        search_criteria = f'(FROM "{safe_sender}")' if include_seen else f'(UNSEEN FROM "{safe_sender}")'
         logger.info(f"Searching IMAP inbox with criteria: {search_criteria}")
         # Use UIDs rather than volatile sequence numbers so identifiers remain valid across reconnects
         status, data = self.mail.uid("search", None, search_criteria)
@@ -146,7 +156,7 @@ class ImapClient:
         if not self.mail:
             raise RuntimeError("IMAP client is not connected.")
 
-        clean_mid = message_id.strip()
+        clean_mid = self._sanitize_search_term(message_id)
         status, data = self.mail.uid("search", None, f'HEADER Message-ID "{clean_mid}"')
         if status != "OK" or not data or not data[0]:
             return None
@@ -193,12 +203,18 @@ class ImapClient:
                 result.append(str(content))
         return "".join(result).strip()
 
-    def _extract_body(self, msg: email.message.Message) -> str:
-        h2t = html2text.HTML2Text()
-        h2t.ignore_links = True
-        h2t.ignore_images = True
-        h2t.body_width = 0
+    @staticmethod
+    def _decode_payload(part: email.message.Message) -> str:
+        payload = part.get_payload(decode=True)
+        if not payload:
+            return ""
+        charset = part.get_content_charset() or "utf-8"
+        try:
+            return payload.decode(charset, errors="ignore")
+        except LookupError:
+            return payload.decode("utf-8", errors="ignore")
 
+    def _extract_body(self, msg: email.message.Message) -> str:
         plain_text = ""
         html_text = ""
 
@@ -206,25 +222,19 @@ class ImapClient:
             for part in msg.walk():
                 ct = part.get_content_type()
                 if ct == "text/plain" and not plain_text:
-                    payload = part.get_payload(decode=True)
-                    if payload:
-                        plain_text = payload.decode("utf-8", errors="ignore")
+                    plain_text = self._decode_payload(part)
                 elif ct == "text/html" and not html_text:
-                    payload = part.get_payload(decode=True)
-                    if payload:
-                        html_text = payload.decode("utf-8", errors="ignore")
+                    html_text = self._decode_payload(part)
         else:
             ct = msg.get_content_type()
-            payload = msg.get_payload(decode=True)
-            if payload:
-                text = payload.decode("utf-8", errors="ignore")
-                if ct == "text/html":
-                    html_text = text
-                else:
-                    plain_text = text
+            text = self._decode_payload(msg)
+            if ct == "text/html":
+                html_text = text
+            else:
+                plain_text = text
 
         if plain_text:
             return plain_text.strip()
         if html_text:
-            return h2t.handle(html_text).strip()
+            return self._h2t.handle(html_text).strip()
         return ""

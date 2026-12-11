@@ -1,5 +1,5 @@
 import email.utils
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 import concurrent.futures
 from typing import List, Dict, Any, Optional
@@ -20,9 +20,9 @@ class NotionClientAdapter:
         if not token:
             raise ValueError("NOTION_TOKEN must be provided.")
         self.client = Client(auth=token)
-        self._schema_cache: Dict[str, tuple[str, Optional[str]]] = {}
+        self._schema_cache: Dict[str, tuple[str, Optional[str], Dict[str, Any]]] = {}
 
-    def _resolve_db_schema(self, database_id: str) -> tuple[str, Optional[str]]:
+    def _resolve_db_schema(self, database_id: str) -> tuple[str, Optional[str], Dict[str, Any]]:
         """
         Resolves the title property name and date property name for a Notion database.
         Returns (title_prop_name, date_prop_name).
@@ -65,25 +65,15 @@ class NotionClientAdapter:
         self._schema_cache[database_id] = (title_prop, date_prop, props or {})
         return title_prop, date_prop, props or {}
 
-    def save_page(
+    def _build_page_content(
         self,
-        database_id: str,
         subject: str,
-        date_str: str,
         layout_type: str,
         notion_data: Any,
         domain_id: Optional[str] = None,
-    ) -> str:
-        if not database_id:
-            raise ValueError("Database ID must not be empty.")
-
-        iso_date = self._parse_date_to_iso(date_str)
-        blocks: List[Dict[str, Any]] = []
-        page_title = subject.strip()
-
-        # ARCHITETTURA: Gestione della formattazione specifica per dominio.
-        # Mozi Minute adotta storicamente il prefisso iconico '👃🏻 ' e rimuove 'Mozi Minute: '
-        # per preservare la leggibilità e la consistenza visiva nel database Notion 'Mozi Advices'.
+    ) -> tuple[str, List[Dict[str, Any]], bool]:
+        """Builds Notion page title and block list from the domain layout type."""
+        # Mozi Minute uses the '👃🏻 ' prefix and strips 'Mozi Minute: ' for visual consistency in Notion.
         is_mozi = (domain_id == "mozi_minute") or ("Mozi Minute:" in subject)
 
         if layout_type == "bullet_metrics":
@@ -99,6 +89,36 @@ class NotionClientAdapter:
                 page_title = built_title
         else:
             raise ValueError(f"Unknown Notion layout_type: {layout_type}")
+
+        return page_title, blocks, is_mozi
+
+    def _append_remaining_blocks(self, page_id: str, blocks: List[Dict[str, Any]]) -> None:
+        """Appends blocks beyond Notion's 100-block limit on pages.create."""
+        if not page_id or len(blocks) <= 100:
+            return
+        for chunk_idx in range(100, len(blocks), 100):
+            chunk = blocks[chunk_idx : chunk_idx + 100]
+            self.client.blocks.children.append(block_id=page_id, children=chunk)
+
+    def save_page(
+        self,
+        database_id: str,
+        subject: str,
+        date_str: str,
+        layout_type: str,
+        notion_data: Any,
+        domain_id: Optional[str] = None,
+    ) -> str:
+        if not database_id:
+            raise ValueError("Database ID must not be empty.")
+
+        iso_date = self._parse_date_to_iso(date_str)
+        page_title, blocks, is_mozi = self._build_page_content(
+            subject=subject,
+            layout_type=layout_type,
+            notion_data=notion_data,
+            domain_id=domain_id,
+        )
 
         title_prop, date_prop, db_props = self._resolve_db_schema(database_id)
         properties: Dict[str, Any] = {
@@ -139,6 +159,7 @@ class NotionClientAdapter:
         )
 
         page_id = response.get("id", "")
+        self._append_remaining_blocks(page_id, blocks)
         logger.info(f"Notion page created successfully. ID: {page_id}")
         return page_id
 
@@ -158,24 +179,12 @@ class NotionClientAdapter:
         if not page_id:
             raise ValueError("Page ID must not be empty.")
 
-        blocks: List[Dict[str, Any]] = []
-        page_title = subject.strip()
-
-        is_mozi = (domain_id == "mozi_minute") or ("Mozi Minute:" in subject)
-
-        if layout_type == "bullet_metrics":
-            page_title, blocks = self._build_bullet_metrics(subject, notion_data)
-        elif layout_type == "editorial_sections":
-            page_title, blocks = self._build_editorial_sections(subject, notion_data)
-        elif layout_type == "framework_table":
-            built_title, blocks = self._build_framework_table(subject, notion_data)
-            if is_mozi:
-                clean_name = (getattr(notion_data, "punchy_title", None) or subject).replace("Mozi Minute: ", "").strip()
-                page_title = f"👃🏻 {clean_name}"
-            else:
-                page_title = built_title
-        else:
-            raise ValueError(f"Unknown Notion layout_type: {layout_type}")
+        page_title, blocks, _ = self._build_page_content(
+            subject=subject,
+            layout_type=layout_type,
+            notion_data=notion_data,
+            domain_id=domain_id,
+        )
 
         try:
             page = self.client.pages.retrieve(page_id=page_id)
@@ -240,7 +249,7 @@ class NotionClientAdapter:
             parsed = email.utils.parsedate_to_datetime(date_str)
             return parsed.strftime("%Y-%m-%d")
         except Exception:
-            return datetime.utcnow().strftime("%Y-%m-%d")
+            return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     def _build_bullet_metrics(
         self, fallback_title: str, data: QuantitativeMetricsPayload
@@ -534,17 +543,18 @@ class NotionClientAdapter:
                     },
                 }
             )
-            blocks.append(
-                {
-                    "object": "block",
-                    "type": "paragraph",
-                    "paragraph": {
-                        "rich_text": [
-                            {"type": "text", "text": {"content": d.core_thesis[:2000], "annotations": {"italic": True}}}
-                        ],
-                    },
-                }
-            )
+            if d.core_thesis:
+                blocks.append(
+                    {
+                        "object": "block",
+                        "type": "paragraph",
+                        "paragraph": {
+                            "rich_text": [
+                                {"type": "text", "text": {"content": d.core_thesis[:2000], "annotations": {"italic": True}}}
+                            ],
+                        },
+                    }
+                )
             for bullet in d.key_takeaways:
                 blocks.append(
                     {
@@ -591,7 +601,7 @@ class NotionClientAdapter:
 
         logger.info(f"Creating Notion Daily Briefing page in DB {database_id[:8]}... with {len(blocks)} blocks")
 
-        title_prop, date_prop = self._resolve_db_schema(database_id)
+        title_prop, date_prop, _ = self._resolve_db_schema(database_id)
         properties: Dict[str, Any] = {
             title_prop: {
                 "title": [{"text": {"content": data.executive_title[:100]}}]
@@ -609,5 +619,6 @@ class NotionClientAdapter:
         )
 
         page_id = response.get("id", "")
+        self._append_remaining_blocks(page_id, blocks)
         logger.info(f"Notion Daily Briefing page successfully created with ID: {page_id}")
         return page_id

@@ -47,3 +47,68 @@ def test_language_resolution_cascade():
     assert resolve_language("", "") == "original"
     assert resolve_language("ES", "it") == "es"
 
+
+def test_engine_dependency_injection_end_to_end(tmp_path: Path):
+    from unittest.mock import MagicMock
+    from config.settings import (
+        GlobalRuntimeConfig,
+        EnvSettings,
+        DomainConfig,
+        ScheduleConfig,
+        FilterConfig,
+        AIConfig,
+        NotionConfig,
+    )
+    from src.core.engine import NewsletterEngine
+    from src.core.models import RawEmail
+    from src.core.schemas import QuantitativeExtractionOutput, ExecutiveDigest, QuantitativeMetricsPayload
+
+    store = SQLiteStore(str(tmp_path / "di_test.db"))
+    mock_imap = MagicMock()
+    mock_imap.__enter__.return_value = mock_imap
+    mock_imap.fetch_unread.return_value = [
+        RawEmail(
+            eid="1",
+            message_id="<di-1@example.com>",
+            sender="s@example.com",
+            subject="Macro Test",
+            date_str="Fri, 11 Dec 2026 10:00:00 +0000",
+            body="Body content",
+        )
+    ]
+
+    mock_gemini = MagicMock()
+    mock_gemini.extract_structured_content.return_value = QuantitativeExtractionOutput(
+        digest=ExecutiveDigest(headline="H", bullet_1="B1", bullet_2="B2", bullet_3="B3"),
+        notion_data=QuantitativeMetricsPayload(macro_topic="Macro", data_points=["P1"]),
+    )
+    mock_notion = MagicMock()
+    mock_notion.save_page.return_value = "notion-page-di"
+
+    engine = NewsletterEngine(
+        global_config=GlobalRuntimeConfig(inter_email_delay_seconds=0),
+        env_settings=EnvSettings(),
+        store=store,
+        imap_client=mock_imap,
+        gemini_client=mock_gemini,
+        notion_client=mock_notion,
+        email_notifier=MagicMock(),
+    )
+
+    domain = DomainConfig(
+        id="macro",
+        display_name="Macro",
+        schedule=ScheduleConfig(cron="0 9 * * *"),
+        filter=FilterConfig(sender="s@example.com"),
+        ai=AIConfig(prompt_template="templates/crypto.md", schema_type="quantitative_metrics"),
+        notion=NotionConfig(database_id="db-123", layout_type="bullet_metrics"),
+    )
+
+    count = engine.process_domain(domain)
+    assert count == 1
+    assert store.is_processed("<di-1@example.com>")
+    mock_notion.save_page.assert_called_once()
+    mock_imap.mark_as_read.assert_called_once_with("1")
+    store.close()
+
+

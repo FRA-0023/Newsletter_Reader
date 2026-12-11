@@ -1,11 +1,9 @@
 import time
 import logging
 from typing import Optional
-from pathlib import Path
 
-from config.settings import DomainConfig, GlobalRuntimeConfig, EnvSettings, resolve_language
-from src.core.models import RawEmail
-from src.adapters.sqlite_store import SQLiteStore
+from config.settings import DomainConfig, GlobalRuntimeConfig, EnvSettings, resolve_language, resolve_notion_db_id
+from src.core.ports import EmailSource, ContentExtractor, KnowledgeStore, Notifier, StateStore
 from src.adapters.imap_client import ImapClient
 from src.adapters.gemini_client import GeminiClient, QuotaExhaustedError
 from src.adapters.notion_client import NotionClientAdapter
@@ -19,22 +17,34 @@ class NewsletterEngine:
         self,
         global_config: GlobalRuntimeConfig,
         env_settings: EnvSettings,
-        store: SQLiteStore,
+        store: StateStore,
+        imap_client: Optional[EmailSource] = None,
+        gemini_client: Optional[ContentExtractor] = None,
+        notion_client: Optional[KnowledgeStore] = None,
+        email_notifier: Optional[Notifier] = None,
     ):
         self.global_config = global_config
         self.env = env_settings
         self.store = store
 
-        self.imap_client = ImapClient(
+        self.imap_client: EmailSource = imap_client or ImapClient(
             username=self.env.GMAIL_USER,
             password=self.env.GMAIL_APP_PASSWORD,
             host=self.global_config.imap_server,
             port=self.global_config.imap_port,
         )
 
-        self.gemini_client = GeminiClient(api_key=self.env.GEMINI_API_KEY) if self.env.GEMINI_API_KEY else None
-        self.notion_client = NotionClientAdapter(token=self.env.NOTION_TOKEN) if self.env.NOTION_TOKEN else None
-        self.email_notifier = EmailNotifier(
+        self.gemini_client: Optional[ContentExtractor] = (
+            gemini_client
+            if gemini_client is not None
+            else (GeminiClient(api_key=self.env.GEMINI_API_KEY) if self.env.GEMINI_API_KEY else None)
+        )
+        self.notion_client: Optional[KnowledgeStore] = (
+            notion_client
+            if notion_client is not None
+            else (NotionClientAdapter(token=self.env.NOTION_TOKEN) if self.env.NOTION_TOKEN else None)
+        )
+        self.email_notifier: Notifier = email_notifier or EmailNotifier(
             username=self.env.GMAIL_USER,
             password=self.env.GMAIL_APP_PASSWORD,
             smtp_server=self.global_config.smtp_server,
@@ -54,10 +64,7 @@ class NewsletterEngine:
             logger.info(f"Domain '{domain.id}' is disabled in configuration. Skipping.")
             return 0
 
-        # Resolve Notion Database ID from environment or yaml fallback
-        db_id = getattr(self.env, domain.notion.database_env_key, None) if domain.notion.database_env_key else None
-        if not db_id and domain.notion.database_id:
-            db_id = domain.notion.database_id
+        db_id = resolve_notion_db_id(self.env, domain)
 
         if not db_id and not dry_run:
             logger.error(
@@ -107,7 +114,7 @@ class NewsletterEngine:
                 # domain.ai.language (override specifico) > LANGUAGE (.env) > global.language (domains.yaml)
                 target_lang = resolve_language(
                     self.env.LANGUAGE,
-                    getattr(self.global_config, "language", "en"),
+                    getattr(self.global_config, "language", "original"),
                     domain.ai.language,
                 )
                 try:

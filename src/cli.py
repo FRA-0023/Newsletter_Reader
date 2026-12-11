@@ -8,11 +8,34 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from config.settings import load_yaml_config, EnvSettings
+from config.settings import load_yaml_config, EnvSettings, GlobalRuntimeConfig
 from src.adapters.sqlite_store import SQLiteStore
-from src.adapters.gemini_client import QuotaExhaustedError
+from src.adapters.imap_client import ImapClient
+from src.adapters.gemini_client import GeminiClient, QuotaExhaustedError
+from src.adapters.notion_client import NotionClientAdapter
+from src.adapters.email_notifier import EmailNotifier
 from src.core.engine import NewsletterEngine
 from src.daemon import run_daemon_loop
+
+
+def _build_adapters(global_cfg: GlobalRuntimeConfig, env: EnvSettings) -> dict:
+    """Composition root helper that constructs adapter instances for core services."""
+    return {
+        "imap_client": ImapClient(
+            username=env.GMAIL_USER,
+            password=env.GMAIL_APP_PASSWORD,
+            host=global_cfg.imap_server,
+            port=global_cfg.imap_port,
+        ),
+        "gemini_client": GeminiClient(api_key=env.GEMINI_API_KEY) if env.GEMINI_API_KEY else None,
+        "notion_client": NotionClientAdapter(token=env.NOTION_TOKEN) if env.NOTION_TOKEN else None,
+        "email_notifier": EmailNotifier(
+            username=env.GMAIL_USER,
+            password=env.GMAIL_APP_PASSWORD,
+            smtp_server=global_cfg.smtp_server,
+            smtp_port=global_cfg.smtp_port,
+        ),
+    }
 
 
 def setup_logger(level_name: str = "INFO") -> None:
@@ -83,7 +106,8 @@ def cmd_run(args) -> int:
 
     config = load_yaml_config()
     store = SQLiteStore(config.global_.db_path)
-    engine = NewsletterEngine(config.global_, env, store)
+    adapters = _build_adapters(config.global_, env)
+    engine = NewsletterEngine(config.global_, env, store, **adapters)
 
     target_domains = []
     if args.domain:
@@ -131,7 +155,16 @@ def cmd_daily_briefing(args) -> int:
     config = load_yaml_config()
     store = SQLiteStore(config.global_.db_path)
     try:
-        service = DailyBriefingService(config.global_, env, store, config)
+        adapters = _build_adapters(config.global_, env)
+        service = DailyBriefingService(
+            config.global_,
+            env,
+            store,
+            config,
+            gemini_client=adapters["gemini_client"],
+            notion_client=adapters["notion_client"],
+            email_notifier=adapters["email_notifier"],
+        )
         success = service.generate_and_send(
             target_date=args.date,
             dry_run=args.dry_run,
@@ -163,7 +196,15 @@ def cmd_reprocess_past(args) -> int:
     config = load_yaml_config()
     store = SQLiteStore(config.global_.db_path)
     try:
-        reprocessor = NewsletterReprocessor(config, env, store)
+        adapters = _build_adapters(config.global_, env)
+        reprocessor = NewsletterReprocessor(
+            config,
+            env,
+            store,
+            imap_client=adapters["imap_client"],
+            gemini_client=adapters["gemini_client"],
+            notion_client=adapters["notion_client"],
+        )
         count = reprocessor.reprocess_records(
             domain_id=args.domain,
             limit=args.limit,

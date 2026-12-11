@@ -1,8 +1,7 @@
-import json
 import logging
 import time
 from pathlib import Path
-from typing import Type, Optional
+from typing import Dict, Tuple, Type
 from pydantic import BaseModel
 from google import genai
 from google.genai import types
@@ -23,6 +22,34 @@ class GeminiClient:
             raise ValueError("GEMINI_API_KEY must be provided.")
         self.api_key = api_key
         self.client = genai.Client(api_key=self.api_key)
+        self._template_cache: Dict[str, str] = {}
+        self._schema_cache: Dict[str, Tuple[Type[BaseModel], types.Schema]] = {}
+
+    def _load_template(self, template_path: str) -> str:
+        if template_path in self._template_cache:
+            return self._template_cache[template_path]
+
+        p_path = Path(template_path)
+        if not p_path.is_absolute():
+            project_root = Path(__file__).resolve().parent.parent.parent
+            p_path = project_root / template_path
+
+        if not p_path.exists():
+            raise FileNotFoundError(f"Prompt template file not found: {p_path}")
+
+        content = p_path.read_text(encoding="utf-8")
+        self._template_cache[template_path] = content
+        return content
+
+    def _get_compiled_schema(self, schema_type: str) -> Tuple[Type[BaseModel], types.Schema]:
+        if schema_type in self._schema_cache:
+            return self._schema_cache[schema_type]
+
+        schema_class = get_schema_for_type(schema_type)
+        cleaned_json_schema = clean_genai_schema(schema_class.model_json_schema())
+        genai_schema = types.Schema.model_validate(cleaned_json_schema)
+        self._schema_cache[schema_type] = (schema_class, genai_schema)
+        return schema_class, genai_schema
 
     def extract_structured_content(
         self,
@@ -34,19 +61,8 @@ class GeminiClient:
         max_retries: int = 3,
         language: str = "en",
     ) -> BaseModel:
-        p_path = Path(template_path)
-        if not p_path.is_absolute():
-            # Resolve relative to project root
-            project_root = Path(__file__).resolve().parent.parent.parent
-            p_path = project_root / template_path
-
-        if not p_path.exists():
-            raise FileNotFoundError(f"Prompt template file not found: {p_path}")
-
-        template_content = p_path.read_text(encoding="utf-8")
-        schema_class = get_schema_for_type(schema_type)
-        cleaned_json_schema = clean_genai_schema(schema_class.model_json_schema())
-        genai_schema = types.Schema.model_validate(cleaned_json_schema)
+        template_content = self._load_template(template_path)
+        schema_class, genai_schema = self._get_compiled_schema(schema_type)
 
         norm_lang = (language or "original").strip().lower()
 
@@ -98,6 +114,8 @@ Subject: {subject}
                     ),
                 )
 
+                if not response.text:
+                    raise ValueError("Gemini returned an empty response body.")
                 raw_text = response.text.strip()
                 logger.debug(f"Raw Gemini response length: {len(raw_text)} chars")
 

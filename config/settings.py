@@ -1,5 +1,6 @@
+import os
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List
 import yaml
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -24,6 +25,7 @@ class AIConfig(BaseModel):
     prompt_template: str
     schema_type: str
     language: Optional[str] = None
+    reprocessable: bool = False
 
 
 class NotionConfig(BaseModel):
@@ -84,21 +86,13 @@ class EnvSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=str(PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
-        extra="ignore",
+        extra="allow",
     )
 
     GMAIL_USER: str = ""
     GMAIL_APP_PASSWORD: str = ""
     GEMINI_API_KEY: str = ""
     NOTION_TOKEN: str = ""
-
-    # Specific database IDs mapped to environment variables
-    NOTION_DB_WORLD_POPULATION: str = ""
-    NOTION_DB_CRYPTO: str = ""
-    NOTION_DB_MOZI: str = ""
-    NOTION_DB_TRISTAN_BURNS: str = ""
-    NOTION_DB_DAVID_COHEN: str = ""
-    NOTION_DB_EXPERIMENTAL: str = ""
 
     # Explicit environment localization override (e.g. 'en', 'it', 'es').
     # If omitted from .env, cascades to global.language defined in config/domains.yaml
@@ -110,6 +104,15 @@ class EnvSettings(BaseSettings):
     DIGEST_RECIPIENT: str = ""
     DATA_DIR: str = str(PROJECT_ROOT / "data")
     LOG_LEVEL: str = "INFO"
+
+
+def resolve_notion_db_id(env: EnvSettings, domain: DomainConfig) -> Optional[str]:
+    """Resolves a domain's Notion database ID from EnvSettings/os.environ or YAML fallback."""
+    if domain.notion.database_env_key:
+        val = getattr(env, domain.notion.database_env_key, None) or os.environ.get(domain.notion.database_env_key)
+        if val:
+            return str(val)
+    return domain.notion.database_id or None
 
 
 def load_yaml_config(config_path: Optional[Path] = None) -> YamlConfig:

@@ -16,3 +16,20 @@ def test_templates_exist():
         if template_file.exists():
             content = template_file.read_text(encoding="utf-8")
             assert len(content) > 20
+
+
+def test_resolve_notion_db_id_dynamic_env(monkeypatch):
+    from config.settings import DomainConfig, ScheduleConfig, FilterConfig, AIConfig, NotionConfig, EnvSettings, resolve_notion_db_id
+
+    monkeypatch.setenv("NOTION_DB_CUSTOM_DYNAMIC", "dyn-db-999")
+    env = EnvSettings()
+    domain = DomainConfig(
+        id="custom_dom",
+        display_name="Custom",
+        schedule=ScheduleConfig(cron="0 9 * * *"),
+        filter=FilterConfig(sender="a@b.com"),
+        ai=AIConfig(prompt_template="templates/crypto.md", schema_type="business_framework"),
+        notion=NotionConfig(database_env_key="NOTION_DB_CUSTOM_DYNAMIC", layout_type="framework_table"),
+    )
+    assert resolve_notion_db_id(env, domain) == "dyn-db-999"
+

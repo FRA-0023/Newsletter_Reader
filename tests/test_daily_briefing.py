@@ -124,3 +124,13 @@ def test_clean_executive_title():
     assert _clean_executive_title("Divergenza Macro e Accelerazione") == "Divergenza Macro e Accelerazione"
 
 
+def test_html_xss_and_url_sanitization():
+    from src.core.text_utils import clean_html_markdown, sanitize_http_url
+
+    assert "<script>" not in clean_html_markdown("**Alert:** <script>alert(1)</script>")
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in clean_html_markdown("**Alert:** <script>alert(1)</script>")
+    assert sanitize_http_url("javascript:alert(1)") == ""
+    assert sanitize_http_url("https://notion.so/abc-123") == "https://notion.so/abc-123"
+
+
+

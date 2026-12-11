@@ -2,13 +2,14 @@ import logging
 import time
 from typing import Optional, List, Dict, Any
 from config.settings import YamlConfig, EnvSettings
-from src.core.models import RawEmail
-from src.adapters.sqlite_store import SQLiteStore
+from src.core.ports import EmailSource, ContentExtractor, KnowledgeStore, StateStore
 from src.adapters.imap_client import ImapClient
 from src.adapters.gemini_client import GeminiClient, QuotaExhaustedError
 from src.adapters.notion_client import NotionClientAdapter
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_REPROCESSABLE_DOMAINS = ["world_population", "david_cohen", "tristan_burns"]
 
 
 class NewsletterReprocessor:
@@ -16,48 +17,47 @@ class NewsletterReprocessor:
         self,
         yaml_config: YamlConfig,
         env_settings: EnvSettings,
-        store: SQLiteStore,
+        store: StateStore,
+        imap_client: Optional[EmailSource] = None,
+        gemini_client: Optional[ContentExtractor] = None,
+        notion_client: Optional[KnowledgeStore] = None,
     ):
         self.config = yaml_config
         self.env = env_settings
         self.store = store
 
-        self.imap_client = ImapClient(
+        self.imap_client: EmailSource = imap_client or ImapClient(
             username=self.env.GMAIL_USER,
             password=self.env.GMAIL_APP_PASSWORD,
             host=self.config.global_.imap_server,
             port=self.config.global_.imap_port,
         )
-        self.gemini_client = GeminiClient(api_key=self.env.GEMINI_API_KEY) if self.env.GEMINI_API_KEY else None
-        self.notion_client = NotionClientAdapter(token=self.env.NOTION_TOKEN) if self.env.NOTION_TOKEN else None
+        self.gemini_client: Optional[ContentExtractor] = (
+            gemini_client
+            if gemini_client is not None
+            else (GeminiClient(api_key=self.env.GEMINI_API_KEY) if self.env.GEMINI_API_KEY else None)
+        )
+        self.notion_client: Optional[KnowledgeStore] = (
+            notion_client
+            if notion_client is not None
+            else (NotionClientAdapter(token=self.env.NOTION_TOKEN) if self.env.NOTION_TOKEN else None)
+        )
+
+    def _resolve_default_domains(self) -> List[str]:
+        configured = [d.id for d in self.config.domains if d.ai.reprocessable]
+        return configured if configured else list(DEFAULT_REPROCESSABLE_DOMAINS)
 
     def get_reprocessable_records(
         self,
         domain_id: Optional[str] = None,
         limit: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        conn = self.store._get_connection()
-        query = """
-            SELECT message_id, domain_id, subject, headline, bullet_1, bullet_2, bullet_3, notion_page_id, processed_at
-            FROM processed_emails
-            WHERE notion_page_id IS NOT NULL AND (language IS NULL OR language != 'en')
-        """
-        params: List[Any] = []
-
-        if domain_id and domain_id != "all":
-            query += " AND domain_id = ?"
-            params.append(domain_id)
-        else:
-            query += " AND domain_id IN ('world_population', 'david_cohen', 'tristan_burns')"
-
-        query += " ORDER BY processed_at ASC"
-
-        if limit and limit > 0:
-            query += f" LIMIT {int(limit)}"
-
-        cur = conn.execute(query, params)
-        rows = cur.fetchall()
-        return [dict(r) for r in rows]
+        default_domains = None if (domain_id and domain_id != "all") else self._resolve_default_domains()
+        return self.store.get_reprocessable_records(
+            domain_id=domain_id,
+            default_domains=default_domains,
+            limit=limit,
+        )
 
     def update_record_in_db(
         self,
@@ -68,16 +68,14 @@ class NewsletterReprocessor:
         bullet_3: str,
         language: str = "en",
     ) -> None:
-        conn = self.store._get_connection()
-        conn.execute(
-            """
-            UPDATE processed_emails
-            SET headline = ?, bullet_1 = ?, bullet_2 = ?, bullet_3 = ?, language = ?
-            WHERE message_id = ?
-            """,
-            (headline, bullet_1, bullet_2, bullet_3, language, message_id.strip()),
+        self.store.update_reprocessed_record(
+            message_id=message_id,
+            headline=headline,
+            bullet_1=bullet_1,
+            bullet_2=bullet_2,
+            bullet_3=bullet_3,
+            language=language,
         )
-        conn.commit()
 
     def reprocess_records(
         self,
@@ -89,6 +87,10 @@ class NewsletterReprocessor:
         records = self.get_reprocessable_records(domain_id=domain_id, limit=limit)
         if not records:
             logger.info("No matching historical records found for reprocessing.")
+            return 0
+
+        if not self.gemini_client:
+            logger.error("GEMINI_API_KEY is not configured. Cannot reprocess records.")
             return 0
 
         logger.info(f"Found {len(records)} record(s) to reprocess (dry_run={dry_run}).")

@@ -1,4 +1,4 @@
-import re
+import html
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -6,41 +6,13 @@ import logging
 from typing import Optional
 
 from src.core.schemas import ExecutiveDigest
+from src.core.text_utils import (
+    clean_plain_text as _clean_plain_text,
+    clean_html_markdown as _clean_html_markdown,
+    sanitize_http_url,
+)
 
 logger = logging.getLogger(__name__)
-
-
-def _clean_plain_text(text: str) -> str:
-    """Cleans markdown symbols and heals broken bold markers for plain-text email fallbacks."""
-    if not text:
-        return ""
-    cleaned = re.sub(r'^[•\-\s]+', '', text.strip())
-    cleaned = re.sub(r'^\*(?!\*)\s+', '', cleaned)
-    cleaned = re.sub(r'(?<!\*)\*([A-Za-z0-9À-ÿ\s\-_/]+):\*\*', r'**\1:**', cleaned)
-    return cleaned
-
-
-def _clean_html_markdown(text: str) -> str:
-    """
-    Sanitizes LLM-generated string fields by converting markdown tokens to semantic HTML.
-    
-    Trade-off: LLMs regularly emit markdown (e.g. **bold**, *italics*, `code`) even in structured JSON strings.
-    Parsing via targeted regex guarantees flawless cross-client email rendering without heavy AST dependencies.
-    """
-    if not text:
-        return ""
-    # Strip any genuine leading bullets or dashes, preserving double asterisks for bold
-    cleaned = re.sub(r'^[•\-\s]+', '', text.strip())
-    cleaned = re.sub(r'^\*(?!\*)\s+', '', cleaned)
-    # Heal malformed bold markers if LLM emits single leading star with double trailing (e.g. *Label:**)
-    cleaned = re.sub(r'(?<!\*)\*([A-Za-z0-9À-ÿ\s\-_/]+):\*\*', r'**\1:**', cleaned)
-    # Bold: **phrase** -> <strong style="color: #0f172a; font-weight: 700;">phrase</strong>
-    cleaned = re.sub(r'\*\*(.*?)\*\*', r'<strong style="color: #0f172a; font-weight: 700;">\1</strong>', cleaned)
-    # Italic: *phrase* -> <em>phrase</em> (ensuring not adjacent to other asterisks)
-    cleaned = re.sub(r'(?<!\*)\*(?!\*)(.*?)(?<!\*)\*(?!\*)', r'<em>\1</em>', cleaned)
-    # Inline code: `token` -> <code>token</code>
-    cleaned = re.sub(r'`(.*?)`', r'<code style="background: #f1f5f9; padding: 2px 4px; border-radius: 4px; font-size: 12px;">\1</code>', cleaned)
-    return cleaned
 
 
 class EmailNotifier:
@@ -86,10 +58,13 @@ Headline: {_clean_plain_text(digest.headline)}
 • TAKEAWAY: {_clean_plain_text(digest.bullet_3)}{notion_footer}
 """
 
-        notion_url = f"https://notion.so/{notion_page_id.replace('-', '')}" if notion_page_id else ""
+        notion_url = sanitize_http_url(f"https://notion.so/{notion_page_id.replace('-', '')}") if notion_page_id else ""
         notion_btn = f"""<div style="margin-top: 20px;">
             <a href="{notion_url}" style="display: inline-block; background-color: #0f172a; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 600; padding: 9px 18px; border-radius: 6px;">Apri scheda completa su Notion &rarr;</a>
         </div>""" if notion_url else ""
+
+        safe_display_name = html.escape(display_name)
+        safe_date_str = html.escape(date_str)
 
         body_html = f"""<!DOCTYPE html>
 <html>
@@ -97,9 +72,9 @@ Headline: {_clean_plain_text(digest.headline)}
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; color: #0f172a; margin: 0; padding: 24px 12px; line-height: 1.5;">
     <div style="max-width: 580px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 28px 24px;">
         <div style="border-bottom: 1px solid #f1f5f9; padding-bottom: 14px; margin-bottom: 20px;">
-            <span style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">{display_name}</span>
+            <span style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">{safe_display_name}</span>
             <h1 style="font-size: 20px; font-weight: 700; color: #0f172a; margin: 6px 0 2px 0; line-height: 1.3;">{_clean_html_markdown(digest.headline)}</h1>
-            <span style="font-size: 12px; color: #94a3b8;">{date_str} • Lettura rapida: 30 sec</span>
+            <span style="font-size: 12px; color: #94a3b8;">{safe_date_str} • Lettura rapida: 30 sec</span>
         </div>
 
         <div style="margin-bottom: 22px;">

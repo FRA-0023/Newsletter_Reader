@@ -16,8 +16,11 @@ class SQLiteStore:
 
     def _get_connection(self) -> sqlite3.Connection:
         if self._conn is None:
-            self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+            self._conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
             self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA busy_timeout = 5000")
+            if str(self.db_path) != ":memory:":
+                self._conn.execute("PRAGMA journal_mode = WAL")
         return self._conn
 
     def _init_db(self) -> None:
@@ -76,6 +79,10 @@ class SQLiteStore:
             """
         )
 
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_processed_emails_processed_at ON processed_emails(processed_at)"
+        )
+
         conn.commit()
         logger.debug(f"SQLiteStore initialized at: {self.db_path}")
 
@@ -123,6 +130,10 @@ class SQLiteStore:
                 language,
             ),
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_processed_emails_processed_at ON processed_emails(processed_at)"
+        )
+
         conn.commit()
         logger.info(f"Recorded processed message {message_id} for domain '{domain_id}'.")
 
@@ -179,6 +190,10 @@ class SQLiteStore:
                 datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             ),
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_processed_emails_processed_at ON processed_emails(processed_at)"
+        )
+
         conn.commit()
         logger.info(f"Recorded daily briefing for '{date_str}' (domains: {domain_count}) into SQLite state store.")
 
@@ -216,6 +231,10 @@ class SQLiteStore:
             """,
             (job_id, ts, status, error_message),
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_processed_emails_processed_at ON processed_emails(processed_at)"
+        )
+
         conn.commit()
         logger.debug(f"Recorded job execution for '{job_id}' (status={status}, ts={ts}).")
 
@@ -242,6 +261,60 @@ class SQLiteStore:
         else:
             res["last_run_at_dt"] = None
         return res
+
+    def get_reprocessable_records(
+        self,
+        domain_id: Optional[str] = None,
+        default_domains: Optional[List[str]] = None,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Retrieves historical records eligible for language reprocessing."""
+        conn = self._get_connection()
+        query = """
+            SELECT message_id, domain_id, subject, headline, bullet_1, bullet_2, bullet_3, notion_page_id, processed_at
+            FROM processed_emails
+            WHERE notion_page_id IS NOT NULL AND (language IS NULL OR language != 'en')
+        """
+        params: List[Any] = []
+
+        if domain_id and domain_id != "all":
+            query += " AND domain_id = ?"
+            params.append(domain_id)
+        elif default_domains:
+            placeholders = ", ".join("?" for _ in default_domains)
+            query += f" AND domain_id IN ({placeholders})"
+            params.extend(default_domains)
+
+        query += " ORDER BY processed_at ASC"
+
+        if limit and limit > 0:
+            query += " LIMIT ?"
+            params.append(int(limit))
+
+        cur = conn.execute(query, params)
+        rows = cur.fetchall()
+        return [dict(r) for r in rows]
+
+    def update_reprocessed_record(
+        self,
+        message_id: str,
+        headline: str,
+        bullet_1: str,
+        bullet_2: str,
+        bullet_3: str,
+        language: str = "en",
+    ) -> None:
+        """Updates extracted fields and language after reprocessing an email."""
+        conn = self._get_connection()
+        conn.execute(
+            """
+            UPDATE processed_emails
+            SET headline = ?, bullet_1 = ?, bullet_2 = ?, bullet_3 = ?, language = ?
+            WHERE message_id = ?
+            """,
+            (headline, bullet_1, bullet_2, bullet_3, language, message_id.strip()),
+        )
+        conn.commit()
 
     def close(self) -> None:
         if self._conn is not None:

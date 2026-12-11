@@ -1,15 +1,20 @@
+import html
 import re
 import logging
-from typing import Optional, List, Dict, Any
+from typing import Optional, List
 from datetime import date
-from pathlib import Path
 
-from config.settings import GlobalRuntimeConfig, EnvSettings, YamlConfig, resolve_language
-from src.adapters.sqlite_store import SQLiteStore
+from config.settings import GlobalRuntimeConfig, EnvSettings, YamlConfig
+from src.core.ports import ContentExtractor, KnowledgeStore, Notifier, StateStore
 from src.adapters.gemini_client import GeminiClient
 from src.adapters.notion_client import NotionClientAdapter
 from src.adapters.email_notifier import EmailNotifier
 from src.core.schemas import DailyBriefingOutput
+from src.core.text_utils import (
+    clean_plain_text as _clean_plain_text,
+    clean_html_markdown as _clean_html_markdown,
+    sanitize_http_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,41 +28,6 @@ DOMAIN_ACCENTS = [
     {"border": "#e11d48", "badge_bg": "#fff1f2", "badge_text": "#be123c", "badge_border": "#fecdd3"},  # Crimson Rose
     {"border": "#0891b2", "badge_bg": "#ecfeff", "badge_text": "#0e7490", "badge_border": "#a5f3fc"},  # Ocean Cyan
 ]
-
-
-def _clean_plain_text(text: str) -> str:
-    """Cleans markdown symbols and heals broken bold markers for plain-text email fallbacks."""
-    if not text:
-        return ""
-    # Strip any genuine leading bullets (•, -, or single * followed by whitespace)
-    cleaned = re.sub(r'^[•\-\s]+', '', text.strip())
-    cleaned = re.sub(r'^\*(?!\*)\s+', '', cleaned)
-    # Heal malformed bold markers if LLM emits single leading star with double trailing (e.g. *Label:**)
-    cleaned = re.sub(r'(?<!\*)\*([A-Za-z0-9À-ÿ\s\-_/]+):\*\*', r'**\1:**', cleaned)
-    return cleaned
-
-
-def _clean_html_markdown(text: str) -> str:
-    """
-    Converts LLM markdown tokens into styled HTML tags and safely handles bullet symbols.
-    
-    Trade-off: LLMs regularly emit markdown (e.g. **bold**, *italics*, `code`) even in structured JSON strings.
-    Parsing via targeted regex guarantees flawless cross-client email rendering without heavy AST dependencies.
-    """
-    if not text:
-        return ""
-    # Strip any genuine leading bullets or dashes, preserving double asterisks for bold
-    cleaned = re.sub(r'^[•\-\s]+', '', text.strip())
-    cleaned = re.sub(r'^\*(?!\*)\s+', '', cleaned)
-    # Heal malformed bold markers if LLM emits single leading star with double trailing (e.g. *Label:**)
-    cleaned = re.sub(r'(?<!\*)\*([A-Za-z0-9À-ÿ\s\-_/]+):\*\*', r'**\1:**', cleaned)
-    # Bold: **phrase** -> <strong style="color: #0f172a; font-weight: 700;">phrase</strong>
-    cleaned = re.sub(r'\*\*(.*?)\*\*', r'<strong style="color: #0f172a; font-weight: 700;">\1</strong>', cleaned)
-    # Italic: *phrase* -> <em>phrase</em> (ensuring not adjacent to other asterisks)
-    cleaned = re.sub(r'(?<!\*)\*(?!\*)(.*?)(?<!\*)\*(?!\*)', r'<em>\1</em>', cleaned)
-    # Inline code: `token` -> <code>token</code>
-    cleaned = re.sub(r'`(.*?)`', r'<code style="background: #f1f5f9; padding: 2px 4px; border-radius: 4px; font-size: 12px;">\1</code>', cleaned)
-    return cleaned
 
 
 def _clean_executive_title(title: str) -> str:
@@ -89,19 +59,28 @@ class DailyBriefingService:
         self,
         global_config: GlobalRuntimeConfig,
         env_settings: EnvSettings,
-        store: SQLiteStore,
+        store: StateStore,
         yaml_config: YamlConfig,
+        gemini_client: Optional[ContentExtractor] = None,
+        notion_client: Optional[KnowledgeStore] = None,
+        email_notifier: Optional[Notifier] = None,
     ):
         self.global_config = global_config
         self.env = env_settings
         self.store = store
         self.yaml_config = yaml_config
-        self.gemini_client = GeminiClient(api_key=self.env.GEMINI_API_KEY) if self.env.GEMINI_API_KEY else None
-        # ARCHITETTURA: Istanziamo l'adapter Notion per consentire l'archiviazione del briefing cumulativo.
-        # Se NOTION_TOKEN non è configurato o il database non è presente, degrada a None permettendo
-        # il completamento della sintesi e l'invio via email (Disaccoppiamento dei canali di output).
-        self.notion_client = NotionClientAdapter(token=self.env.NOTION_TOKEN) if self.env.NOTION_TOKEN else None
-        self.email_notifier = EmailNotifier(
+        self.gemini_client: Optional[ContentExtractor] = (
+            gemini_client
+            if gemini_client is not None
+            else (GeminiClient(api_key=self.env.GEMINI_API_KEY) if self.env.GEMINI_API_KEY else None)
+        )
+        # Disaccoppiamento canali: se Notion manca, il briefing prosegue via email.
+        self.notion_client: Optional[KnowledgeStore] = (
+            notion_client
+            if notion_client is not None
+            else (NotionClientAdapter(token=self.env.NOTION_TOKEN) if self.env.NOTION_TOKEN else None)
+        )
+        self.email_notifier: Notifier = email_notifier or EmailNotifier(
             username=self.env.GMAIL_USER,
             password=self.env.GMAIL_APP_PASSWORD,
             smtp_server=self.global_config.smtp_server,
@@ -312,16 +291,17 @@ Notion Page: {notion_url}
                 f"</li>"
                 for b in d.key_takeaways
             ])
+            safe_notion_url = sanitize_http_url(d.notion_url) if d.notion_url else ""
             notion_link = (
                 f"<div style='margin-top: 14px;'>"
-                f"<a href='{d.notion_url}' style='display: inline-block; background-color: #0f172a; color: #ffffff; text-decoration: none; font-size: 12px; font-weight: 600; padding: 7px 15px; border-radius: 6px;'>{lbl_notion_btn}</a>"
+                f"<a href='{safe_notion_url}' style='display: inline-block; background-color: #0f172a; color: #ffffff; text-decoration: none; font-size: 12px; font-weight: 600; padding: 7px 15px; border-radius: 6px;'>{lbl_notion_btn}</a>"
                 f"</div>"
-                if d.notion_url else ""
+                if safe_notion_url else ""
             )
             html_domains.append(f"""
             <div style="background: #ffffff; border: 1px solid #e2e8f0; border-left: 4px solid {accent['border']}; border-radius: 10px; padding: 18px 20px; margin-bottom: 18px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);">
                 <div style="margin-bottom: 12px;">
-                    <span style="background: {accent['badge_bg']}; color: {accent['badge_text']}; border: 1px solid {accent['badge_border']}; font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 3px 8px; border-radius: 4px; letter-spacing: 0.05em; display: inline-block;">{d.domain_name}</span>
+                    <span style="background: {accent['badge_bg']}; color: {accent['badge_text']}; border: 1px solid {accent['badge_border']}; font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 3px 8px; border-radius: 4px; letter-spacing: 0.05em; display: inline-block;">{html.escape(d.domain_name)}</span>
                 </div>
                 <ul style="margin: 0; padding-left: 0; list-style: none;">
                     {bullets_html}
@@ -333,7 +313,7 @@ Notion Page: {notion_url}
         # Invisible email preheader hack: provides instant, informative snippet in inbox without displaying in body
         preheader_spacer = "&#847; &zwnj; &nbsp; &#8199; &shy; " * 20
         preheader_html = f"""<div style="display: none; max-height: 0px; overflow: hidden; mso-hide: all; font-size: 1px; line-height: 1px; color: #ffffff; opacity: 0;">
-        {clean_narrative[:160]}
+        {html.escape(clean_narrative[:160])}
         {preheader_spacer}
     </div>"""
 

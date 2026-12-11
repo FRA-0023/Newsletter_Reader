@@ -12,6 +12,7 @@ from croniter import croniter
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.executors.pool import ThreadPoolExecutor
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -308,9 +309,13 @@ def run_startup_catchup(
         now_dt = now if now is not None else datetime.now(tz_obj)
         now_dt = now_dt.astimezone(tz_obj) if now_dt.tzinfo else now_dt.replace(tzinfo=tz_obj)
 
-        c_iter_b = croniter(b_cron, now_dt)
-        prev_fire_b = c_iter_b.get_prev(datetime)
-        today_time_passed = prev_fire_b.date() == current_date
+        try:
+            c_iter_b = croniter(b_cron, now_dt)
+            prev_fire_b = c_iter_b.get_prev(datetime)
+            today_time_passed = prev_fire_b.date() == current_date
+        except Exception as e:
+            logger.error(f"Failed to evaluate daily briefing cron '{b_cron}': {e}")
+            today_time_passed = False
 
         if not today_briefing and today_records and today_time_passed and is_schedule_missed(b_cron, b_tz, last_run_b, now=now):
             logger.info(
@@ -347,14 +352,14 @@ def run_daemon_loop() -> int:
     engine = NewsletterEngine(config.global_, env, store)
     daily_briefing_svc = DailyBriefingService(config.global_, env, store, config)
 
-    # Initialize scheduler with misfire_grace_time=None and coalesce=True
-    # This guarantees that laptop sleep/wake or temporary system freezes do NOT drop scheduled jobs.
+    # Single-worker executor serializes overlapping cron jobs so shared IMAP/SQLite state stays race-free.
     scheduler = BlockingScheduler(
+        executors={"default": ThreadPoolExecutor(max_workers=1)},
         job_defaults={
             "coalesce": True,
             "misfire_grace_time": None,
             "max_instances": 1,
-        }
+        },
     )
 
     def make_job_handler(domain_cfg: DomainConfig):
