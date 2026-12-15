@@ -1,7 +1,9 @@
 import os
+from functools import lru_cache
 from pathlib import Path
-from typing import Optional, List
+from typing import Optional, List, Dict
 import yaml
+from dotenv import dotenv_values
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -106,10 +108,22 @@ class EnvSettings(BaseSettings):
     LOG_LEVEL: str = "INFO"
 
 
+@lru_cache(maxsize=1)
+def _load_dotenv_map(env_path: Path) -> Dict[str, Optional[str]]:
+    if not env_path.exists():
+        return {}
+    return dict(dotenv_values(env_path))
+
+
 def resolve_notion_db_id(env: EnvSettings, domain: DomainConfig) -> Optional[str]:
-    """Resolves a domain's Notion database ID from EnvSettings/os.environ or YAML fallback."""
+    """Resolves a domain's Notion database ID from EnvSettings, os.environ, .env file, or YAML fallback."""
     if domain.notion.database_env_key:
-        val = getattr(env, domain.notion.database_env_key, None) or os.environ.get(domain.notion.database_env_key)
+        key = domain.notion.database_env_key
+        val = (
+            getattr(env, key, None)
+            or os.environ.get(key)
+            or _load_dotenv_map(PROJECT_ROOT / ".env").get(key)
+        )
         if val:
             return str(val)
     return domain.notion.database_id or None
