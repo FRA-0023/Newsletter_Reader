@@ -1,0 +1,51 @@
+# Python & Virtualenv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+env/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment & Secrets (Zero-Trust)
+.env
+.env.*
+!.env.example
+*.env.local
+
+# Private Domain Configurations & Prompt Templates
+config/domains.yaml
+templates/*
+!templates/.gitkeep
+!templates/*.example
+
+# Project Local State, Scratch & Logs
+CONTEXT.md
+data/
+scratch/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.log
+*.lock
+
+# Local Workstation Launchers & Utility Scripts
+avvia_Newsletter_Reader.*
+Newsletter_Reader.vbs
+newsletter_reader.ico
+scripts/compact_docker_disk.*
+scripts/unlock_docker_disk.*
+scripts/migrate_legacy_bots.py
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local Agent Configs
+.agents/

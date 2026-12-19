@@ -1,0 +1,49 @@
+# Git & CI
+.git
+.github
+.gitignore
+
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+*.env.local
+
+# Private configs, data & local state
+config/domains.yaml
+templates/*
+!templates/.gitkeep
+!templates/*.example
+data/
+scratch/
+CONTEXT.md
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.log
+*.lock
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local scripts, launchers, assets & tests
+tests/
+scripts/
+*.vbs
+*.bat
+*.ps1
+*.ico
+.agents/
+.vscode/
+.idea/
+*.md
+!README.md

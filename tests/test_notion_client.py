@@ -1,0 +1,71 @@
+from unittest.mock import MagicMock, patch
+
+from src.adapters.notion_client import NotionClientAdapter
+from src.core.schemas import DailyBriefingOutput, DomainBriefingEntry, QuantitativeMetricsPayload
+
+
+def test_save_daily_briefing_page_handles_none_core_thesis_and_schema_unpacking():
+    with patch("src.adapters.notion_client.Client") as mock_client_cls:
+        mock_client = MagicMock()
+        mock_client.databases.retrieve.return_value = {
+            "properties": {
+                "Title": {"type": "title"},
+                "Date": {"type": "date"},
+            }
+        }
+        mock_client.pages.create.return_value = {"id": "briefing-page-123"}
+        mock_client_cls.return_value = mock_client
+
+        adapter = NotionClientAdapter(token="secret-token")
+        data = DailyBriefingOutput(
+            executive_title="Sintesi Mercati",
+            macro_narrative="Panoramica sintetica.",
+            domain_breakdowns=[
+                DomainBriefingEntry(
+                    domain_name="Crypto",
+                    core_thesis=None,
+                    key_takeaways=["Punto 1", "Punto 2", "Punto 3"],
+                    notion_url="https://notion.so/page1",
+                )
+            ],
+            actionable_priority="Verificare i flussi.",
+        )
+
+        page_id = adapter.save_daily_briefing_page(
+            database_id="db-12345678",
+            date_str="2026-12-11",
+            data=data,
+            language="it",
+        )
+
+        assert page_id == "briefing-page-123"
+        mock_client.pages.create.assert_called_once()
+
+
+def test_save_page_appends_blocks_beyond_100():
+    with patch("src.adapters.notion_client.Client") as mock_client_cls:
+        mock_client = MagicMock()
+        mock_client.databases.retrieve.return_value = {
+            "properties": {"Name": {"type": "title"}}
+        }
+        mock_client.pages.create.return_value = {"id": "page-105"}
+        mock_client_cls.return_value = mock_client
+
+        adapter = NotionClientAdapter(token="secret-token")
+        payload = QuantitativeMetricsPayload(
+            macro_topic="Macro",
+            data_points=[f"Point {i}" for i in range(105)],
+        )
+
+        page_id = adapter.save_page(
+            database_id="db-12345678",
+            subject="Many Points",
+            date_str="Fri, 11 Dec 2026 10:00:00 +0000",
+            layout_type="bullet_metrics",
+            notion_data=payload,
+        )
+
+        assert page_id == "page-105"
+        assert len(mock_client.pages.create.call_args[1]["children"]) == 100
+        mock_client.blocks.children.append.assert_called_once()
+        assert len(mock_client.blocks.children.append.call_args[1]["children"]) == 6
