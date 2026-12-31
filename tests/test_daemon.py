@@ -248,3 +248,46 @@ def test_daemon_lock(tmp_path):
     handle3 = acquire_daemon_lock(lock_file)
     assert handle3 is not None
     release_daemon_lock(handle3, lock_file)
+
+
+def test_execute_job_with_retry_schedules_delayed_retry_before_scheduler_starts(temp_store):
+    mock_func = MagicMock(side_effect=TimeoutError("Boot Wi-Fi down"))
+    mock_scheduler = MagicMock()
+    mock_scheduler.running = False
+
+    success = execute_job_with_retry(
+        job_id="catchup_job",
+        job_name="Catchup Job",
+        job_func=mock_func,
+        store=temp_store,
+        scheduler=mock_scheduler,
+        max_immediate_retries=1,
+        initial_delay_sec=0.01,
+    )
+    assert success is False
+    assert mock_scheduler.add_job.called
+    assert mock_scheduler.add_job.call_args[1]["id"] == "retry_catchup_job"
+
+
+def test_run_daily_briefing_strict_behavior(temp_store):
+    from src.daemon import _run_daily_briefing_strict
+
+    mock_svc = MagicMock()
+    # No records -> returns False without error
+    assert _run_daily_briefing_strict(mock_svc, temp_store, target_date="2026-10-04") is False
+    mock_svc.generate_and_send.assert_not_called()
+
+    # With records and generate_and_send returning False -> raises RuntimeError for retry
+    temp_store.record_processed(
+        message_id="mid-b1",
+        domain_id="macro",
+        subject="Macro",
+        headline="H",
+        bullet_1="b1",
+        bullet_2="b2",
+        bullet_3="b3",
+    )
+    today_iso = datetime.now().date().isoformat()
+    mock_svc.generate_and_send.return_value = False
+    with pytest.raises(RuntimeError, match="Daily Briefing failed"):
+        _run_daily_briefing_strict(mock_svc, temp_store, target_date=today_iso)

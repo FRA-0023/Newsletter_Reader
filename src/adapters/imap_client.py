@@ -3,6 +3,7 @@ import email.message
 import email.utils
 import imaplib
 import logging
+import re
 from email.header import decode_header
 from typing import List, Optional
 
@@ -34,8 +35,8 @@ class ImapClient:
 
     @staticmethod
     def _sanitize_search_term(value: str) -> str:
-        """Strips quotes and line breaks so untrusted values cannot break IMAP SEARCH syntax."""
-        return value.replace('"', "").replace("\r", "").replace("\n", "").strip()
+        """Strips quotes, backslashes, and line breaks so untrusted values cannot break IMAP SEARCH syntax."""
+        return value.replace("\\", "").replace('"', "").replace("\r", "").replace("\n", "").strip()
 
     def __enter__(self) -> "ImapClient":
         self.connect()
@@ -47,8 +48,12 @@ class ImapClient:
     def connect(self) -> None:
         logger.info(f"Connecting to IMAP {self.host}:{self.port} as {self.username}...")
         self.mail = imaplib.IMAP4_SSL(self.host, self.port, timeout=self.timeout)
-        self.mail.login(self.username, self.password)
-        self.mail.select("inbox")
+        try:
+            self.mail.login(self.username, self.password)
+            self.mail.select("inbox")
+        except Exception:
+            self.disconnect()
+            raise
         logger.info("IMAP connected successfully and inbox selected.")
 
     def disconnect(self) -> None:
@@ -90,45 +95,79 @@ class ImapClient:
             email_ids = email_ids[-limit:]
 
         logger.info(f"Found {len(email_ids)} email(s) for sender: {sender_filter}")
+        eids = [eid_bytes.decode("utf-8") for eid_bytes in email_ids]
         results: List[RawEmail] = []
 
-        for eid_bytes in email_ids:
-            eid = eid_bytes.decode("utf-8")
-            status, msg_data = self.mail.uid("fetch", eid, "(BODY.PEEK[])")
+        if len(eids) == 1:
+            status, msg_data = self.mail.uid("fetch", eids[0], "(BODY.PEEK[])")
             if status != "OK" or not msg_data or not isinstance(msg_data[0], tuple) or len(msg_data[0]) < 2:
-                continue
-
-            raw_email = msg_data[0][1]
-            msg = email.message_from_bytes(raw_email)
-
-            subject = self._decode_header(msg.get("Subject", "Senza Titolo"))
-            sender = self._decode_header(msg.get("From", ""))
-            date_str = msg.get("Date", "")
-            message_id = msg.get("Message-ID", f"fallback-{eid}-{date_str}").strip()
-
-            if subject_filter and subject_filter.lower() not in subject.lower():
-                logger.info(f"Skipping email '{subject}' (does not match subject filter '{subject_filter}')")
-                continue
-
-            body = self._extract_body(msg)
-
-            # Truncate at stop_string if present
-            if stop_string and stop_string in body:
-                logger.info(f"Truncating email body at stop string: '{stop_string}'")
-                body = body.split(stop_string)[0].strip()
-
-            results.append(
-                RawEmail(
-                    eid=eid,
-                    message_id=message_id,
-                    sender=sender,
-                    subject=subject,
-                    date_str=date_str,
-                    body=body,
-                )
+                return []
+            parsed = self._parse_raw_email(
+                eids[0],
+                msg_data[0][1],
+                subject_filter=subject_filter,
+                stop_string=stop_string,
             )
+            return [parsed] if parsed else []
+
+        # Batch-fetch all matching UIDs in one IMAP round-trip to avoid N sequential TLS waits.
+        status, msg_data = self.mail.uid("fetch", ",".join(eids), "(BODY.PEEK[])")
+        if status != "OK" or not msg_data:
+            return []
+
+        positional_idx = 0
+        for item in msg_data:
+            if not isinstance(item, tuple) or len(item) < 2:
+                continue
+            header_bytes, raw_email = item[0], item[1]
+            uid_match = re.search(rb"\bUID\s+(\d+)\b", header_bytes) if isinstance(header_bytes, bytes) else None
+            eid = uid_match.group(1).decode("utf-8") if uid_match else eids[min(positional_idx, len(eids) - 1)]
+            positional_idx += 1
+            parsed = self._parse_raw_email(
+                eid,
+                raw_email,
+                subject_filter=subject_filter,
+                stop_string=stop_string,
+            )
+            if parsed:
+                results.append(parsed)
 
         return results
+
+    def _parse_raw_email(
+        self,
+        eid: str,
+        raw_email: bytes,
+        subject_filter: str = "",
+        stop_string: Optional[str] = None,
+        fallback_message_id: Optional[str] = None,
+    ) -> Optional[RawEmail]:
+        msg = email.message_from_bytes(raw_email)
+
+        subject = self._decode_header(msg.get("Subject", "Senza Titolo"))
+        sender = self._decode_header(msg.get("From", ""))
+        date_str = msg.get("Date", "")
+        default_mid = fallback_message_id if fallback_message_id is not None else f"fallback-{eid}-{date_str}"
+        message_id = msg.get("Message-ID", default_mid).strip()
+
+        if subject_filter and subject_filter.lower() not in subject.lower():
+            logger.info(f"Skipping email '{subject}' (does not match subject filter '{subject_filter}')")
+            return None
+
+        body = self._extract_body(msg)
+
+        if stop_string and stop_string in body:
+            logger.info(f"Truncating email body at stop string: '{stop_string}'")
+            body = body.split(stop_string)[0].strip()
+
+        return RawEmail(
+            eid=eid,
+            message_id=message_id,
+            sender=sender,
+            subject=subject,
+            date_str=date_str,
+            body=body,
+        )
 
     def mark_as_read(self, eid: str) -> None:
         if not self.mail:
@@ -171,25 +210,11 @@ class ImapClient:
         if status != "OK" or not msg_data or not isinstance(msg_data[0], tuple) or len(msg_data[0]) < 2:
             return None
 
-        raw_email = msg_data[0][1]
-        msg = email.message_from_bytes(raw_email)
-
-        subject = self._decode_header(msg.get("Subject", "Senza Titolo"))
-        sender = self._decode_header(msg.get("From", ""))
-        date_str = msg.get("Date", "")
-        mid = msg.get("Message-ID", clean_mid).strip()
-        body = self._extract_body(msg)
-
-        if stop_string and stop_string in body:
-            body = body.split(stop_string)[0].strip()
-
-        return RawEmail(
-            eid=eid,
-            message_id=mid,
-            sender=sender,
-            subject=subject,
-            date_str=date_str,
-            body=body,
+        return self._parse_raw_email(
+            eid,
+            msg_data[0][1],
+            stop_string=stop_string,
+            fallback_message_id=clean_mid,
         )
 
     def _decode_header(self, raw_header: Optional[str]) -> str:

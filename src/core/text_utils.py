@@ -57,3 +57,10 @@ def sanitize_http_url(url: str) -> str:
     if not normalized:
         return ""
     return html.escape(normalized, quote=True)
+
+
+def sanitize_email_header(value: str) -> str:
+    """Removes CR/LF characters to prevent SMTP header injection and MIME encoding errors."""
+    if not value:
+        return ""
+    return value.replace("\r", " ").replace("\n", " ").strip()

@@ -120,3 +120,59 @@ def test_save_daily_briefing_page_filters_invalid_notion_urls():
             if rt.get("text", {}).get("link")
         ]
         assert linked_urls == ["https://notion.so/valid123"]
+
+
+def test_resolve_db_schema_does_not_cache_transient_failure():
+    with patch("src.adapters.notion_client.Client") as mock_client_cls:
+        mock_client = MagicMock()
+        mock_client.databases.retrieve.side_effect = [
+            TimeoutError("transient timeout"),
+            {"properties": {"CustomTitle": {"type": "title"}, "Published": {"type": "date"}}},
+        ]
+        mock_client.pages.create.return_value = {"id": "page-1"}
+        mock_client_cls.return_value = mock_client
+
+        adapter = NotionClientAdapter(token="secret-token")
+        payload = QuantitativeMetricsPayload(macro_topic="Macro", data_points=["P1"])
+
+        adapter.save_page("db-retry-test", "Subj 1", "Fri, 11 Dec 2026 10:00:00 +0000", "bullet_metrics", payload)
+        first_props = mock_client.pages.create.call_args[1]["properties"]
+        assert "Name" in first_props
+
+        adapter.save_page("db-retry-test", "Subj 2", "Fri, 11 Dec 2026 10:00:00 +0000", "bullet_metrics", payload)
+        second_props = mock_client.pages.create.call_args[1]["properties"]
+        assert "CustomTitle" in second_props
+        assert "Published" in second_props
+
+
+def test_save_page_ignores_none_select_option_names():
+    from src.core.schemas import BusinessFrameworkPayload, FrameworkTableEntry
+
+    with patch("src.adapters.notion_client.Client") as mock_client_cls:
+        mock_client = MagicMock()
+        mock_client.databases.retrieve.return_value = {
+            "properties": {
+                "Name": {"type": "title"},
+                "Content": {
+                    "type": "select",
+                    "select": {"options": [{"name": None}, {"name": "Strategy"}]},
+                },
+            }
+        }
+        mock_client.pages.create.return_value = {"id": "page-none-opt"}
+        mock_client_cls.return_value = mock_client
+
+        adapter = NotionClientAdapter(token="secret-token")
+        payload = BusinessFrameworkPayload(
+            category="Strategy",
+            punchy_title="Title",
+            intro="Intro",
+            core_principle="Principle",
+            framework_steps=["Step 1"],
+            strategy_table=[FrameworkTableEntry(scenario="S", strategic_move="M")],
+            case_lesson="Lesson",
+            bottom_line="Bottom",
+        )
+        page_id = adapter.save_page("db-opt", "Subj", "Fri, 11 Dec 2026 10:00:00 +0000", "framework_table", payload)
+        assert page_id == "page-none-opt"
+        assert mock_client.pages.create.call_args[1]["properties"]["Content"] == {"select": {"name": "Strategy"}}

@@ -1,4 +1,5 @@
 import logging
+import os
 import signal
 import socket
 import sys
@@ -33,8 +34,10 @@ def acquire_daemon_lock(lock_file_path: Path):
     Returns the open file handle if the lock was acquired, or None if another instance is active.
     """
     lock_file_path.parent.mkdir(parents=True, exist_ok=True)
+    f = None
     try:
-        f = open(lock_file_path, "w")
+        # Open in append+ mode so an unheld lock does not truncate the file before locking.
+        f = open(lock_file_path, "a+")
         if sys.platform == "win32":
             import msvcrt
 
@@ -43,10 +46,17 @@ def acquire_daemon_lock(lock_file_path: Path):
             import fcntl
 
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        f.write(f"PID: {sys.argv}\nStarted: {datetime.now().isoformat()}\n")
+        f.seek(0)
+        f.truncate()
+        f.write(f"PID: {os.getpid()}\nStarted: {datetime.now().isoformat()}\n")
         f.flush()
         return f
     except (OSError, ImportError):
+        if f is not None:
+            try:
+                f.close()
+            except Exception:
+                pass
         return None
 
 
@@ -150,6 +160,7 @@ def execute_job_with_retry(
     max_immediate_retries: int = 3,
     initial_delay_sec: float = 10.0,
     delayed_retry_minutes: int = 10,
+    on_quota_exhausted: Optional[Callable[[QuotaExhaustedError], None]] = None,
 ) -> bool:
     """
     Executes a job with:
@@ -167,7 +178,7 @@ def execute_job_with_retry(
             logger.info(f"Job '{job_name}' completed successfully.")
 
             # Clear any pending fallback retry if scheduled
-            if scheduler and scheduler.running:
+            if scheduler is not None:
                 retry_job_id = f"retry_{job_id}"
                 if scheduler.get_job(retry_job_id):
                     try:
@@ -195,24 +206,35 @@ def execute_job_with_retry(
                 logger.error(f"All {max_immediate_retries} immediate attempts failed for '{job_name}': {e}", exc_info=True)
                 store.record_job_execution(job_id, status="failed", error_message=str(e))
 
-                # Schedule delayed retry via APScheduler if scheduler is running
-                if scheduler and scheduler.running:
+                # Schedule delayed retry even if called during startup catch-up before scheduler.start().
+                if scheduler is not None:
                     retry_time = datetime.now() + timedelta(minutes=delayed_retry_minutes)
                     retry_job_id = f"retry_{job_id}"
                     logger.info(
                         f"Scheduling delayed fallback retry for '{job_name}' at {retry_time.strftime('%H:%M:%S')} (in {delayed_retry_minutes}m)."
                     )
+
+                    def _delayed_retry_runner() -> None:
+                        try:
+                            execute_job_with_retry(
+                                job_id,
+                                job_name,
+                                job_func,
+                                store,
+                                scheduler,
+                                max_immediate_retries=2,
+                                initial_delay_sec=15.0,
+                                delayed_retry_minutes=delayed_retry_minutes,
+                                on_quota_exhausted=on_quota_exhausted,
+                            )
+                        except QuotaExhaustedError as qe:
+                            if on_quota_exhausted is not None:
+                                on_quota_exhausted(qe)
+                            else:
+                                raise
+
                     scheduler.add_job(
-                        lambda: execute_job_with_retry(
-                            job_id,
-                            job_name,
-                            job_func,
-                            store,
-                            scheduler,
-                            max_immediate_retries=2,
-                            initial_delay_sec=15.0,
-                            delayed_retry_minutes=delayed_retry_minutes,
-                        ),
+                        _delayed_retry_runner,
                         trigger="date",
                         run_date=retry_time,
                         id=retry_job_id,
@@ -223,6 +245,24 @@ def execute_job_with_retry(
     return False
 
 
+def _run_daily_briefing_strict(
+    daily_briefing_svc: DailyBriefingService,
+    store: SQLiteStore,
+    target_date: Optional[str] = None,
+) -> bool:
+    """Raises when records exist for target_date and generation or SMTP delivery fails."""
+    resolved_date = target_date or date.today().isoformat()
+    records = store.get_records_by_date(resolved_date)
+    if not records:
+        return False
+    success = daily_briefing_svc.generate_and_send(target_date=resolved_date)
+    if not success:
+        raise RuntimeError(
+            f"Daily Briefing failed for {resolved_date} despite {len(records)} processed record(s)."
+        )
+    return True
+
+
 def run_startup_catchup(
     config,
     store: SQLiteStore,
@@ -230,6 +270,7 @@ def run_startup_catchup(
     daily_briefing_svc: DailyBriefingService,
     scheduler: BlockingScheduler,
     now: Optional[datetime] = None,
+    on_quota_exhausted: Optional[Callable[[QuotaExhaustedError], None]] = None,
 ) -> None:
     """
     Audits all enabled domains and daily briefing on daemon startup.
@@ -272,6 +313,7 @@ def run_startup_catchup(
                 job_func=_run_domain,
                 store=store,
                 scheduler=scheduler,
+                on_quota_exhausted=on_quota_exhausted,
             )
         except QuotaExhaustedError:
             raise
@@ -297,9 +339,10 @@ def run_startup_catchup(
                 execute_job_with_retry(
                     job_id=f"daily_briefing_{yesterday_str}",
                     job_name=f"Catch-up Daily Briefing ({yesterday_str})",
-                    job_func=lambda: daily_briefing_svc.generate_and_send(target_date=yesterday_str),
+                    job_func=lambda: _run_daily_briefing_strict(daily_briefing_svc, store, yesterday_str),
                     store=store,
                     scheduler=scheduler,
+                    on_quota_exhausted=on_quota_exhausted,
                 )
             except QuotaExhaustedError:
                 raise
@@ -328,8 +371,8 @@ def run_startup_catchup(
             c_iter_b = croniter(b_cron, now_dt)
             prev_fire_b = c_iter_b.get_prev(datetime)
             today_time_passed = prev_fire_b.date() == current_date
-        except Exception as e:
-            logger.error(f"Failed to evaluate daily briefing cron '{b_cron}': {e}")
+        except Exception:
+            logger.error(f"Failed to evaluate daily briefing cron '{b_cron}'", exc_info=True)
             today_time_passed = False
 
         if not today_briefing and today_records and today_time_passed and is_schedule_missed(b_cron, b_tz, last_run_b, now=now):
@@ -341,9 +384,10 @@ def run_startup_catchup(
                 execute_job_with_retry(
                     job_id="daily_briefing",
                     job_name="Catch-up Today's Daily Briefing",
-                    job_func=lambda: daily_briefing_svc.generate_and_send(target_date=today_str),
+                    job_func=lambda: _run_daily_briefing_strict(daily_briefing_svc, store, today_str),
                     store=store,
                     scheduler=scheduler,
+                    on_quota_exhausted=on_quota_exhausted,
                 )
             except QuotaExhaustedError:
                 raise
@@ -377,6 +421,17 @@ def run_daemon_loop() -> int:
         },
     )
 
+    quota_exhausted_event = threading.Event()
+
+    def _handle_quota_exhausted(_exc: QuotaExhaustedError) -> None:
+        # Worker-thread sys.exit() only kills that thread; signal the main loop so exit code 2 propagates.
+        logger.critical("Shutting down daemon due to QuotaExhaustedError.")
+        quota_exhausted_event.set()
+        try:
+            scheduler.shutdown(wait=False)
+        except Exception:
+            pass
+
     def make_job_handler(domain_cfg: DomainConfig):
         def job():
             logger.info(f"Cron triggered for domain: [{domain_cfg.id}] '{domain_cfg.display_name}'")
@@ -387,13 +442,10 @@ def run_daemon_loop() -> int:
                     job_func=lambda: engine.process_domain(domain_cfg),
                     store=store,
                     scheduler=scheduler,
+                    on_quota_exhausted=_handle_quota_exhausted,
                 )
-            except QuotaExhaustedError:
-                logger.critical("Shutting down daemon due to QuotaExhaustedError.")
-                scheduler.shutdown(wait=False)
-                store.close()
-                release_daemon_lock(lock_handle, lock_file)
-                sys.exit(2)
+            except QuotaExhaustedError as qe:
+                _handle_quota_exhausted(qe)
         return job
 
     registered_jobs = 0
@@ -432,16 +484,13 @@ def run_daemon_loop() -> int:
                     execute_job_with_retry(
                         job_id="daily_briefing",
                         job_name="Executive Daily Intelligence Briefing",
-                        job_func=lambda: daily_briefing_svc.generate_and_send(),
+                        job_func=lambda: _run_daily_briefing_strict(daily_briefing_svc, store),
                         store=store,
                         scheduler=scheduler,
+                        on_quota_exhausted=_handle_quota_exhausted,
                     )
-                except QuotaExhaustedError:
-                    logger.critical("Shutting down daemon due to QuotaExhaustedError.")
-                    scheduler.shutdown(wait=False)
-                    store.close()
-                    release_daemon_lock(lock_handle, lock_file)
-                    sys.exit(2)
+                except QuotaExhaustedError as qe:
+                    _handle_quota_exhausted(qe)
 
             scheduler.add_job(
                 daily_briefing_job,
@@ -457,12 +506,13 @@ def run_daemon_loop() -> int:
 
     logger.info(f"Total cron jobs scheduled: {registered_jobs}")
 
-    # Graceful shutdown handler
+    # Graceful shutdown handler lets the main finally block close SQLite and release the lock once.
     def graceful_shutdown(signum, frame):
         logger.info("Shutdown signal received. Shutting down scheduler gracefully...")
-        scheduler.shutdown(wait=False)
-        store.close()
-        release_daemon_lock(lock_handle, lock_file)
+        try:
+            scheduler.shutdown(wait=False)
+        except Exception:
+            pass
         sys.exit(0)
 
     signal.signal(signal.SIGINT, graceful_shutdown)
@@ -473,7 +523,14 @@ def run_daemon_loop() -> int:
 
     # 2. Run catch-up audit on startup (evaluates runs missed while the PC was off)
     try:
-        run_startup_catchup(config, store, engine, daily_briefing_svc, scheduler)
+        run_startup_catchup(
+            config,
+            store,
+            engine,
+            daily_briefing_svc,
+            scheduler,
+            on_quota_exhausted=_handle_quota_exhausted,
+        )
     except QuotaExhaustedError:
         logger.critical("Shutting down daemon during catch-up due to QuotaExhaustedError.")
         store.close()
@@ -510,7 +567,7 @@ def run_daemon_loop() -> int:
         store.close()
         release_daemon_lock(lock_handle, lock_file)
 
-    return 0
+    return 2 if quota_exhausted_event.is_set() else 0
 
 
 if __name__ == "__main__":

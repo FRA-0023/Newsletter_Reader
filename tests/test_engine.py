@@ -113,3 +113,55 @@ def test_engine_dependency_injection_end_to_end(tmp_path: Path):
     store.close()
 
 
+def test_gemini_validation_error_with_quota_text_does_not_raise_quota_exhausted():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    import pytest
+    from pydantic import ValidationError
+    from src.adapters.gemini_client import GeminiClient
+
+    with patch("src.adapters.gemini_client.genai.Client") as mock_genai_cls:
+        mock_client = MagicMock()
+        # Invalid JSON matching ValidationError whose payload mentions 'quota' and '429'
+        mock_client.models.generate_content.return_value = SimpleNamespace(
+            text='{"bad_field": "OPEC quota raised by 429k barrels"}'
+        )
+        mock_genai_cls.return_value = mock_client
+
+        client = GeminiClient(api_key="test-key")
+        with pytest.raises(ValidationError):
+            client.extract_structured_content(
+                template_path="templates/default.md.example",
+                subject="OPEC quota 429",
+                body="OPEC quota analysis",
+                schema_type="quantitative_metrics",
+                max_retries=1,
+            )
+
+
+def test_sqlite_store_concurrent_writes(tmp_path: Path):
+    import threading
+
+    store = SQLiteStore(str(tmp_path / "concurrent.db"))
+    errors: list[Exception] = []
+
+    def worker(idx: int) -> None:
+        try:
+            for j in range(10):
+                mid = f"<t-{idx}-{j}@example.com>"
+                store.record_processed(mid, "macro", f"Subject {idx}-{j}")
+                assert store.is_processed(mid)
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    store.close()
+
+

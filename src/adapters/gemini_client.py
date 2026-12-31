@@ -140,21 +140,12 @@ Subject: {safe_subject}
                         response_schema=genai_schema,
                     ),
                 )
-
-                if not response.text:
-                    raise ValueError("Gemini returned an empty response body.")
-                raw_text = response.text.strip()
-                logger.debug(f"Raw Gemini response length: {len(raw_text)} chars")
-
-                # Parse and validate with Pydantic
-                parsed_data = schema_class.model_validate_json(raw_text)
-                return parsed_data
-
             except Exception as e:
                 err_str = redact_secrets(str(e))
                 status_code = getattr(e, "code", None)
 
                 # Fail fast on quota exhaustion (HTTP 429) to preserve unread state.
+                # Only API/transport exceptions reach here so untrusted body text cannot trigger false 429s.
                 is_429 = (
                     status_code == 429
                     or "429" in err_str
@@ -198,6 +189,25 @@ Subject: {safe_subject}
                 logger.warning(f"Errore imprevisto durante estrazione Gemini (Attempt {attempts}/{max_retries}): {err_str}")
                 if attempts >= max_retries:
                     logger.error(f"Esauriti tutti i {max_retries} tentativi: {err_str}")
+                    raise
+                time.sleep(backoff)
+                backoff *= 2.0
+                continue
+
+            # Parse and validate outside the API error handler so validation failures never look like HTTP 429.
+            try:
+                if not response.text:
+                    raise ValueError("Gemini returned an empty response body.")
+                raw_text = response.text.strip()
+                logger.debug(f"Raw Gemini response length: {len(raw_text)} chars")
+                return schema_class.model_validate_json(raw_text)
+            except Exception as e:
+                err_str = redact_secrets(str(e))
+                logger.warning(
+                    f"Errore di parsing/validazione risposta Gemini (Attempt {attempts}/{max_retries}): {err_str}"
+                )
+                if attempts >= max_retries:
+                    logger.error(f"Esauriti tutti i {max_retries} tentativi per risposta non valida: {err_str}")
                     raise
                 time.sleep(backoff)
                 backoff *= 2.0
