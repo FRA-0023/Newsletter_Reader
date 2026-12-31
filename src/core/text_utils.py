@@ -38,11 +38,22 @@ def clean_html_markdown(text: str) -> str:
     return escaped
 
 
-def sanitize_http_url(url: str) -> str:
-    """Allows only http/https URLs and escapes attribute characters."""
+def normalize_http_url(url: str) -> str:
+    """Returns a stripped http/https URL without whitespace if valid, otherwise an empty string."""
     if not url:
         return ""
-    parsed = urlparse(url.strip())
+    cleaned = url.strip()
+    if any(ch.isspace() for ch in cleaned):
+        return ""
+    parsed = urlparse(cleaned)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return ""
-    return html.escape(url.strip(), quote=True)
+    return cleaned
+
+
+def sanitize_http_url(url: str) -> str:
+    """Allows only http/https URLs and escapes attribute characters."""
+    normalized = normalize_http_url(url)
+    if not normalized:
+        return ""
+    return html.escape(normalized, quote=True)

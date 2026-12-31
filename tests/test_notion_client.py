@@ -69,3 +69,54 @@ def test_save_page_appends_blocks_beyond_100():
         assert len(mock_client.pages.create.call_args[1]["children"]) == 100
         mock_client.blocks.children.append.assert_called_once()
         assert len(mock_client.blocks.children.append.call_args[1]["children"]) == 6
+
+
+def test_save_daily_briefing_page_filters_invalid_notion_urls():
+    with patch("src.adapters.notion_client.Client") as mock_client_cls:
+        mock_client = MagicMock()
+        mock_client.databases.retrieve.return_value = {
+            "properties": {"Title": {"type": "title"}, "Date": {"type": "date"}}
+        }
+        mock_client.pages.create.return_value = {"id": "briefing-page-456"}
+        mock_client_cls.return_value = mock_client
+
+        adapter = NotionClientAdapter(token="secret-token")
+        data = DailyBriefingOutput(
+            executive_title="Sintesi",
+            macro_narrative="Panoramica.",
+            domain_breakdowns=[
+                DomainBriefingEntry(
+                    domain_name="Missing Notion",
+                    key_takeaways=["Punto 1"],
+                    notion_url="N/A",
+                ),
+                DomainBriefingEntry(
+                    domain_name="Unsafe Link",
+                    key_takeaways=["Punto 2"],
+                    notion_url="javascript:alert(1)",
+                ),
+                DomainBriefingEntry(
+                    domain_name="Valid Link",
+                    key_takeaways=["Punto 3"],
+                    notion_url="  https://notion.so/valid123  ",
+                ),
+            ],
+            actionable_priority="Azione.",
+        )
+
+        adapter.save_daily_briefing_page(
+            database_id="db-12345678",
+            date_str="2026-12-11",
+            data=data,
+            language="it",
+        )
+
+        children = mock_client.pages.create.call_args[1]["children"]
+        linked_urls = [
+            rt["text"]["link"]["url"]
+            for block in children
+            if block.get("type") == "paragraph"
+            for rt in block["paragraph"]["rich_text"]
+            if rt.get("text", {}).get("link")
+        ]
+        assert linked_urls == ["https://notion.so/valid123"]

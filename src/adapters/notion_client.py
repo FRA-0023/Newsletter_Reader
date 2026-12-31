@@ -11,6 +11,7 @@ from src.core.schemas import (
     JournalisticEditorialPayload,
     QuantitativeMetricsPayload,
 )
+from src.core.text_utils import normalize_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -561,7 +562,8 @@ class NotionClientAdapter:
                         },
                     }
                 )
-            if d.notion_url:
+            safe_notion_url = normalize_http_url(d.notion_url) if d.notion_url else ""
+            if safe_notion_url:
                 link_text = "🔗 Apri approfondimento completo su Notion" if is_it else "🔗 Open full deep-dive note in Notion"
                 blocks.append(
                     {
@@ -571,7 +573,7 @@ class NotionClientAdapter:
                             "rich_text": [
                                 {
                                     "type": "text",
-                                    "text": {"content": link_text, "link": {"url": d.notion_url}},
+                                    "text": {"content": link_text, "link": {"url": safe_notion_url}},
                                 }
                             ],
                         },
