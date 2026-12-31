@@ -6,13 +6,13 @@ from typing import List, Optional, cast
 
 from config.settings import EnvSettings, GlobalRuntimeConfig, YamlConfig
 from src.adapters.email_notifier import EmailNotifier
-from src.adapters.gemini_client import GeminiClient
+from src.adapters.gemini_client import GeminiClient, QuotaExhaustedError
 from src.adapters.notion_client import NotionClientAdapter
 from src.core.ports import ContentExtractor, KnowledgeStore, Notifier, StateStore
 from src.core.schemas import DailyBriefingOutput
 from src.core.text_utils import clean_html_markdown as _clean_html_markdown
 from src.core.text_utils import clean_plain_text as _clean_plain_text
-from src.core.text_utils import sanitize_http_url
+from src.core.text_utils import sanitize_email_header, sanitize_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -142,18 +142,22 @@ Notion Page: {notion_url}
         # anche quando le singole newsletter nel database e su Notion sono archiviate in inglese.
         target_lang = getattr(self.yaml_config.daily_briefing, "language", "it") or "it"
 
+        template_path = getattr(self.yaml_config.daily_briefing, "prompt_template", None) or "templates/daily_briefing.md"
         try:
             briefing_data = cast(
                 DailyBriefingOutput,
                 self.gemini_client.extract_structured_content(
-                    template_path="templates/daily_briefing.md",
+                    template_path=template_path,
                     subject=f"Daily Intelligence Synthesis - {target_date}",
                     body=aggregated_input,
                     schema_type="daily_briefing",
                     model_name="gemini-2.5-flash",
+                    max_retries=self.global_config.max_retries,
                     language=target_lang,
                 ),
             )
+        except QuotaExhaustedError:
+            raise
         except Exception as e:
             logger.error(f"Failed to generate Daily Briefing via Gemini: {e}", exc_info=True)
             return False
@@ -189,7 +193,7 @@ Notion Page: {notion_url}
             )
 
         # Format Text and HTML email
-        subject_line = f"[DAILY INTEL BRIEFING] {target_date} — {clean_title}"
+        subject_line = sanitize_email_header(f"[DAILY INTEL BRIEFING] {target_date} — {clean_title}")
         body_text, body_html = self._render_email(
             target_date, briefing_data, notion_page_id=notion_page_id, language=target_lang
         )
@@ -241,12 +245,14 @@ Notion Page: {notion_url}
         notion_briefing_bar = ""
         if notion_page_id:
             clean_pid = notion_page_id.replace("-", "")
+            safe_briefing_url = sanitize_http_url(f"https://notion.so/{clean_pid}")
             btn_txt = "Apri Briefing su Notion" if is_it else "Open Briefing on Notion"
-            notion_briefing_bar = (
-                f"<div style='margin-bottom: 18px; text-align: right;'>"
-                f"<a href='https://notion.so/{clean_pid}' style='font-size: 12px; font-weight: 600; color: #2563eb; text-decoration: none; background: #eff6ff; padding: 5px 12px; border-radius: 6px; border: 1px solid #bfdbfe;'>🔗 {btn_txt} &rarr;</a>"
-                f"</div>"
-            )
+            if safe_briefing_url:
+                notion_briefing_bar = (
+                    f"<div style='margin-bottom: 18px; text-align: right;'>"
+                    f"<a href='{safe_briefing_url}' style='font-size: 12px; font-weight: 600; color: #2563eb; text-decoration: none; background: #eff6ff; padding: 5px 12px; border-radius: 6px; border: 1px solid #bfdbfe;'>🔗 {btn_txt} &rarr;</a>"
+                    f"</div>"
+                )
 
         # Plain text rendering with preview-first priority for mobile and terminal clients
         lines: List[str] = [
@@ -327,7 +333,7 @@ Notion Page: {notion_url}
         <div style="border-bottom: 1px solid #f1f5f9; padding-bottom: 14px; margin-bottom: 20px;">
             <span style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">{lbl_header}</span>
             <h1 style="font-size: 20px; font-weight: 700; color: #0f172a; margin: 6px 0 2px 0; line-height: 1.3;">{_clean_html_markdown(clean_title)}</h1>
-            <span style="font-size: 12px; color: #94a3b8;">{lbl_date} {date_str} • {lbl_read_time}</span>
+            <span style="font-size: 12px; color: #94a3b8;">{lbl_date} {html.escape(date_str)} • {lbl_read_time}</span>
         </div>
 
         {notion_briefing_bar}

@@ -89,3 +89,59 @@ def test_imap_charset_decoding_and_search_sanitization():
     assert emails[0].body == "Città e caffè"
     assert mock_mail.uid.call_args_list[0][0] == ("search", None, '(UNSEEN FROM "senderinjected@example.com")')
 
+
+def test_fetch_unread_batches_multiple_uids():
+    client = ImapClient(username="u@example.com", password="secret")
+    mock_mail = MagicMock()
+    raw_msg_1 = (
+        b"From: sender@example.com\r\n"
+        b"Subject: First\r\n"
+        b"Message-ID: <mid-101@example.com>\r\n"
+        b"Date: Sat, 28 Nov 2026 10:00:00 +0000\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        b"Body 1"
+    )
+    raw_msg_2 = (
+        b"From: sender@example.com\r\n"
+        b"Subject: Second\r\n"
+        b"Message-ID: <mid-102@example.com>\r\n"
+        b"Date: Sat, 28 Nov 2026 10:05:00 +0000\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        b"Body 2"
+    )
+    mock_mail.uid.side_effect = [
+        ("OK", [b"101 102"]),
+        (
+            "OK",
+            [
+                (b"1 (UID 101 BODY[] {100})", raw_msg_1),
+                b")",
+                (b"2 (UID 102 BODY[] {100})", raw_msg_2),
+                b")",
+            ],
+        ),
+    ]
+
+    with patch("imaplib.IMAP4_SSL", return_value=mock_mail):
+        client.connect()
+        emails = client.fetch_unread(sender_filter="sender\\@example.com")
+
+    assert [e.eid for e in emails] == ["101", "102"]
+    assert [e.body for e in emails] == ["Body 1", "Body 2"]
+    assert mock_mail.uid.call_args_list[0][0] == ("search", None, '(UNSEEN FROM "sender@example.com")')
+    assert mock_mail.uid.call_args_list[1][0] == ("fetch", "101,102", "(BODY.PEEK[])")
+
+
+def test_connect_disconnects_on_login_failure():
+    client = ImapClient(username="u@example.com", password="bad")
+    mock_mail = MagicMock()
+    mock_mail.login.side_effect = RuntimeError("auth failed")
+
+    with patch("imaplib.IMAP4_SSL", return_value=mock_mail):
+        with pytest.raises(RuntimeError, match="auth failed"):
+            client.connect()
+
+    assert client.mail is None
+    mock_mail.logout.assert_called_once()
+
+

@@ -8,7 +8,7 @@ from typing import Optional
 from src.core.schemas import ExecutiveDigest
 from src.core.text_utils import clean_html_markdown as _clean_html_markdown
 from src.core.text_utils import clean_plain_text as _clean_plain_text
-from src.core.text_utils import sanitize_http_url
+from src.core.text_utils import sanitize_email_header, sanitize_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +39,8 @@ class EmailNotifier:
             logger.warning("SMTP credentials not configured. Skipping digest email.")
             return False
 
-        to_email = recipient or self.username
-        subject = f"{subject_prefix} {digest.headline}".strip()
+        to_email = sanitize_email_header(recipient or self.username)
+        subject = sanitize_email_header(f"{subject_prefix} {digest.headline}")
 
         notion_footer = ""
         if notion_page_id:
@@ -101,7 +101,7 @@ Headline: {_clean_plain_text(digest.headline)}
 
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject
-        msg["From"] = f"{display_name} <{self.username}>"
+        msg["From"] = f"{sanitize_email_header(display_name)} <{sanitize_email_header(self.username)}>"
         msg["To"] = to_email
 
         msg.attach(MIMEText(body_text, "plain", "utf-8"))
@@ -129,11 +129,11 @@ Headline: {_clean_plain_text(digest.headline)}
             logger.warning("SMTP credentials not configured. Skipping daily briefing email.")
             return False
 
-        to_email = recipient or self.username
+        to_email = sanitize_email_header(recipient or self.username)
 
         msg = MIMEMultipart("alternative")
-        msg["Subject"] = subject
-        msg["From"] = f"Executive Intelligence Briefing <{self.username}>"
+        msg["Subject"] = sanitize_email_header(subject)
+        msg["From"] = f"Executive Intelligence Briefing <{sanitize_email_header(self.username)}>"
         msg["To"] = to_email
 
         msg.attach(MIMEText(body_text, "plain", "utf-8"))

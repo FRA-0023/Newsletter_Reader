@@ -36,6 +36,7 @@ class NotionClientAdapter:
         title_prop = "Name"
         date_prop: Optional[str] = "Received"
         props: Dict[str, Any] = {}
+        retrieved_ok = False
 
         try:
             db = cast(Dict[str, Any], self.client.databases.retrieve(database_id=database_id))
@@ -58,12 +59,15 @@ class NotionClientAdapter:
                     None,
                 )
                 date_prop = found_date
+            retrieved_ok = True
         except Exception as e:
             logger.warning(
                 f"Could not inspect schema for database {database_id}: {e}. Falling back to default properties."
             )
 
-        self._schema_cache[database_id] = (title_prop, date_prop, props or {})
+        # Skip caching on transient retrieval errors so a single timeout does not poison future writes.
+        if retrieved_ok:
+            self._schema_cache[database_id] = (title_prop, date_prop, props or {})
         return title_prop, date_prop, props or {}
 
     def _build_page_content(
@@ -138,8 +142,12 @@ class NotionClientAdapter:
         # 2. Colonna 'Content' (select): assegna la categoria estratta (es. 'Mentality', 'Sales', 'Strategy')
         if "Content" in db_props and db_props["Content"].get("type") == "select":
             category = getattr(notion_data, "category", None)
-            if category:
-                valid_opts = [o.get("name") for o in db_props["Content"].get("select", {}).get("options", [])]
+            if isinstance(category, str) and category:
+                valid_opts = [
+                    opt
+                    for o in db_props["Content"].get("select", {}).get("options", [])
+                    if isinstance(opt := o.get("name"), str)
+                ]
                 matched_opt = next((opt for opt in valid_opts if opt.lower() == category.lower()), None)
                 if matched_opt:
                     properties["Content"] = {"select": {"name": matched_opt}}
@@ -203,8 +211,12 @@ class NotionClientAdapter:
 
         if "Content" in props and props["Content"].get("type") == "select":
             category = getattr(notion_data, "category", None)
-            if category:
-                valid_opts = [o.get("name") for o in props["Content"].get("select", {}).get("options", [])]
+            if isinstance(category, str) and category:
+                valid_opts = [
+                    opt
+                    for o in props["Content"].get("select", {}).get("options", [])
+                    if isinstance(opt := o.get("name"), str)
+                ]
                 matched_opt = next((opt for opt in valid_opts if opt.lower() == category.lower()), None)
                 if matched_opt:
                     update_props["Content"] = {"select": {"name": matched_opt}}

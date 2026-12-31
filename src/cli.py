@@ -106,8 +106,6 @@ def cmd_run(args) -> int:
 
     config = load_yaml_config()
     store = SQLiteStore(config.global_.db_path)
-    adapters = _build_adapters(config.global_, env)
-    engine = NewsletterEngine(config.global_, env, store, **adapters)
 
     target_domains = []
     if args.domain:
@@ -122,6 +120,8 @@ def cmd_run(args) -> int:
 
     total_processed = 0
     try:
+        adapters = _build_adapters(config.global_, env)
+        engine = NewsletterEngine(config.global_, env, store, **adapters)
         for d in target_domains:
             count = engine.process_domain(
                 d,
