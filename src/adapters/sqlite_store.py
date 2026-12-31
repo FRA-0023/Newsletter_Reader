@@ -130,10 +130,6 @@ class SQLiteStore:
                 language,
             ),
         )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_processed_emails_processed_at ON processed_emails(processed_at)"
-        )
-
         conn.commit()
         logger.info(f"Recorded processed message {message_id} for domain '{domain_id}'.")
 
@@ -190,10 +186,6 @@ class SQLiteStore:
                 datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             ),
         )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_processed_emails_processed_at ON processed_emails(processed_at)"
-        )
-
         conn.commit()
         logger.info(f"Recorded daily briefing for '{date_str}' (domains: {domain_count}) into SQLite state store.")
 
@@ -231,10 +223,6 @@ class SQLiteStore:
             """,
             (job_id, ts, status, error_message),
         )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_processed_emails_processed_at ON processed_emails(processed_at)"
-        )
-
         conn.commit()
         logger.debug(f"Recorded job execution for '{job_id}' (status={status}, ts={ts}).")
 
